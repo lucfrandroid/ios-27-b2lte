@@ -11,42 +11,61 @@
 - **Images :** fonds d'écran, icônes, horloge, widgets, Photos, Fichiers, Réglages.
 - **Caméra arrière :** aperçu aux bonnes proportions, zoom 1x et 2x, photo.
 
-## 🟡 Marche à moitié
+## Ce qui reste, du plus important au moins important
 
-| Fonction | Ce qui ne va pas | Ce qu'on fait |
-|---|---|---|
-| Filmer | fait planter la caméra | cause trouvée et corrigée, à essayer |
-| Photo prise | pas le même format que l'aperçu ; couleurs étranges | après la vidéo |
-| Fluidité, jeux 3D | trop lent dans les scènes lourdes ; textures au loin qui font des vagues ; bords non lissés | en cours |
-| Stéréo | le haut-parleur du haut est muet | écrit, à essayer |
-| Noms des apps au démarrage | arrivent un par un | plus tard |
-| Lampe torche | panneau lent au début | plus tard |
-| Plans | vignettes cassées sur `boot-hw36`, pas revérifié | à revérifier |
-| Météo | s'ouvre, contenu pas vérifié | à vérifier |
-| Processeur | 6 cœurs sur 8 | choix gardé |
+🔄 en cours, 🟡 marche à moitié, ⬜ pas commencé, ❌ écarté.
 
-## ⬜ Ne marche pas encore
+### 1. Pour s'en servir tous les jours
 
-| Fonction | Possible ? | Effort |
-|---|---|---|
-| Rotation automatique, accéléromètre, gyroscope | oui : la puce des capteurs répond déjà | en cours, environ une semaine au plus |
-| Écran éteint contre l'oreille (proximité) | oui, même puce | après la rotation |
-| Puce photo (ISP) | incertain : dépend d'une bibliothèque fermée de Samsung | 4 à 8 semaines ; d'autres gains avant |
-| Caméra avant | oui | plusieurs jours |
-| Grand-angle, téléobjectif | probable | après la caméra avant |
-| Vraie veille (batterie) | oui, par étapes | environ une semaine |
-| Carte SD | oui | 3 à 5 jours |
-| Données mobiles (4G) | oui, un S20 le fait | 4 à 8 semaines |
-| SMS | probable | 1 à 3 semaines après la 4G |
-| Appels | incertain, dépend de l'opérateur | des mois, peut échouer |
-| Partage de connexion | inutile sans 4G : rien à partager | après la 4G |
-| AirDrop | incertain : la puce Wi-Fi ne parle pas le protocole d'Apple | à étudier plus tard |
-| GPS | incertain, programme fermé de Broadcom | 10 jours ou plus |
-| Empreinte digitale | très improbable : iOS exige la puce de sécurité d'Apple | déconseillé |
-| Code de verrouillage | pas essayé | inconnu |
-| NFC | peu réaliste : iOS attend une autre puce ; Apple Pay exclu | déconseillé |
-| App Store, compte Apple | non : il faudrait imiter les certificats d'Apple | exclu |
-| Capture d'écran par les boutons, clic du clavier | oui | petits défauts à chercher |
+| N° | Fonction | État | Où on en est | Effort |
+|---|---|---|---|---|
+| 1 | Fluidité et jeux 3D | 🔄 | trop lent dans les scènes lourdes ; bords non lissés ; textures au loin qui font des vagues | continu |
+| 2 | Filmer | 🔄 | plantage corrigé, à essayer | presque fini |
+| 3 | Rotation automatique, accéléromètre, gyroscope | 🔄 | la puce des capteurs répond déjà | une semaine au plus |
+| 4 | Vraie veille (batterie) | ⬜ | faisable par étapes | environ une semaine |
+| 5 | Qualité des photos : couleurs, format, vitesse | 🔄 | images brutes préparées par la puce, puis couleurs | 1 à 3 semaines |
+| 6 | Données mobiles (4G) | ⬜ | faisable, un S20 le fait | 4 à 8 semaines |
+
+### 2. Pour un téléphone complet
+
+| N° | Fonction | État | Où on en est | Effort |
+|---|---|---|---|---|
+| 7 | SMS | ⬜ | probable, après la 4G | 1 à 3 semaines |
+| 8 | Appels | ⬜ | incertain, dépend de l'opérateur | des mois, peut échouer |
+| 9 | Partage de connexion | ⬜ | après la 4G : sans elle, rien à partager | pas estimé |
+| 10 | Caméra avant | ⬜ | faisable | plusieurs jours |
+| 11 | Code de verrouillage | ⬜ | pas essayé | inconnu |
+| 12 | Écran éteint contre l'oreille | ⬜ | même puce que la rotation | après le n° 3 |
+| 13 | Stéréo | 🔄 | écrite, à essayer | presque fini |
+
+### 3. En plus
+
+| N° | Fonction | État | Où on en est | Effort |
+|---|---|---|---|---|
+| 14 | Puce photo (ISP) | ⬜ | incertain, bibliothèque fermée de Samsung ; le n° 5 passe avant | 4 à 8 semaines |
+| 15 | Grand-angle, téléobjectif | ⬜ | après la caméra avant | pas estimé |
+| 16 | GPS | ⬜ | incertain, programme fermé de Broadcom | 10 jours ou plus |
+| 17 | Carte SD | ⬜ | faisable | 3 à 5 jours |
+| 18 | AirDrop | ⬜ | incertain, à étudier | inconnu |
+
+### 4. Petits défauts
+
+| N° | Fonction | État | Où on en est |
+|---|---|---|---|
+| 19 | Capture d'écran par les boutons | ⬜ | iOS ne réagit pas aux boutons |
+| 20 | Vignettes de Plans, contenu de Météo | 🟡 | à revérifier |
+| 21 | Noms des apps au démarrage | 🟡 | arrivent un par un |
+| 22 | Clic du clavier | ⬜ | muet |
+| 23 | Lampe torche | 🟡 | panneau lent au début |
+
+### Écarté
+
+| Fonction | Pourquoi |
+|---|---|
+| ❌ App Store, compte Apple | il faudrait imiter les certificats d'Apple |
+| ❌ Empreinte digitale | iOS exige la puce de sécurité d'Apple |
+| ❌ NFC, Apple Pay | iOS attend une autre puce |
+| ❌ Les 2 derniers cœurs du processeur | choix de rester à 6 |
 
 **Appels d'urgence :** ne jamais compter sur ce téléphone.
 

@@ -495,6 +495,12 @@ hakios_s10_cp_init(void)
 	const struct hakios_board *b = hakios_board();
 	uint32_t on = 0;
 
+	/*
+	 * s10_cp=N 0 (default) nothing read; 1 a look at the modem on sysctl kern.hakios.cp=1, read only, in the log: its power, its
+	 * mailbox, whether its memory is free, the RADIO partition's table and CRCs; 2 also, on kern.hakios.cp=2, MAIN and VSS copied
+	 * from RADIO into the modem's memory and read back, the modem not started; 3 also, on kern.hakios.cp=3, once per start of the
+	 * phone, the modem STARTED, listened to for 7 s at most and switched off: it could transmit in that time
+	 */
 	if (!PE_parse_boot_argn("s10_cp", &on, sizeof(on)) || on == 0 || b == NULL || b->name == NULL || strcmp(b->name, "beyond1lte") != 0) {
 		return;
 	}

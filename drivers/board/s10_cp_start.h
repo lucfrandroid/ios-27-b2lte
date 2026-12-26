@@ -120,18 +120,14 @@ cp_listen(struct cp_start *s, bool message, uint32_t ms)
 	return false;
 }
 
-/* from a modem that is off, its firmware in place, to its first message or the time limit. The caller stops it, always. */
+/* LOS link_device_shmem.c shmem_security_request(): the power the first time, then the check. CP_BOOTED: it may run */
 static enum cp_end
-cp_start(struct cp_start *s)
+cp_check(const struct cp_start *s)
 {
 	uint32_t answer;
 
-	/* LOS link_device_shmem.c shmem_security_request(): the clock, the power the first time, the check */
-	CP_STEP("1, the crypto block's clock on (secure call)\n");
-	(void)cp_smc(SMC_SSS_CLOCK, 0, 0, 0);
 	CP_STEP("2, its power on, its processor still held\n");
 	if (!cp_power()) {
-		(void)cp_smc(SMC_SSS_CLOCK, 1, 0, 0);
 		return CP_REFUSED;
 	}
 	CP_STEP("3, EL3 checks the firmware: BOOT %x bytes, MAIN %x\n", s->boot_size, s->main_size);
@@ -139,10 +135,22 @@ cp_start(struct cp_start *s)
 	for (unsigned i = 0; answer == CP_NOT_FINISHED && i < 0x1000 && !cp_given_up(); i++) {
 		answer = (uint32_t)cp_smc(SMC_CP, CP_CONTINUE, 0, 0);
 	}
-	(void)cp_smc(SMC_SSS_CLOCK, 1, 0, 0);
 	cp_say("s10_cp: start: EL3 answers %x: %s\n", answer, answer == 0 ? "good" : "refused");
-	if (answer != 0) {
-		return CP_REFUSED;
+	return answer == 0 ? CP_BOOTED : CP_REFUSED;
+}
+
+/* from a modem that is off, its firmware in place, to its first message or the time limit. The caller stops it, always. */
+static enum cp_end
+cp_start(struct cp_start *s)
+{
+	enum cp_end checked;
+
+	CP_STEP("1, the crypto block's clock on (secure call)\n");
+	(void)cp_smc(SMC_SSS_CLOCK, 0, 0, 0);
+	checked = cp_check(s);
+	(void)cp_smc(SMC_SSS_CLOCK, 1, 0, 0);
+	if (checked != CP_BOOTED) {
+		return checked;
 	}
 	/* LOS modem_ctrl_s5000ap.c s5000ap_on() */
 	CP_STEP("4, the mailbox cleared, our state %x\n", s->state);

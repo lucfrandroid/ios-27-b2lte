@@ -75,6 +75,7 @@ hakios_media_publish(const char *bsd_name, uint64_t bytes, uint32_t block_size, 
  * A card in the phone's slot (drivers/board/s10_sd.c), as iOS looks for an external disk: an IOBlockStorageDevice whose
  * "Protocol Characteristics" say External, the whole card's IOMedia under it, its volume's under that. "SATA" because
  * userfsd is started (its launchd job, iOS 27.2) for USB, PCI-Express and SATA, and for no memory card. Read only.
+ * An IOMediaIcon, on the device or its media: diskarbitrationd makes no disk without one (DADiskCreateFromIOMedia()).
  */
 extern "C" int hakios_media_publish_card(unsigned unit, uint64_t bytes, uint64_t part_start, uint64_t part_bytes, const char *content,
     int major);
@@ -129,15 +130,20 @@ int
 hakios_media_publish_card(unsigned unit, uint64_t bytes, uint64_t part_start, uint64_t part_bytes, const char *content, int major)
 {
 	IOBlockStorageDevice * device = OSTypeAlloc(IOBlockStorageDevice);
-	OSDictionary * protocol = OSDictionary::withCapacity(2);
+	OSDictionary * protocol = OSDictionary::withCapacity(2), * icon = OSDictionary::withCapacity(2);
 	const OSString * kind = OSString::withCString("SATA"), * place = OSString::withCString("External");
+	const OSString * bundle = OSString::withCString("com.apple.iokit.IOStorageFamily"), * file = OSString::withCString("Removable.icns");
 	IOService * platform = IOService::getPlatform(), * whole = NULL;
 	int error = ENOMEM;
 
-	if (device != NULL && protocol != NULL && kind != NULL && place != NULL && platform != NULL && device->init()) {
+	if (device != NULL && protocol != NULL && kind != NULL && place != NULL && platform != NULL && icon != NULL &&
+	    bundle != NULL && file != NULL && device->init()) {
 		protocol->setObject("Physical Interconnect", kind);
 		protocol->setObject("Physical Interconnect Location", place);
+		icon->setObject("CFBundleIdentifier", bundle);
+		icon->setObject("IOBundleResourceFile", file);
 		device->setName("HakiOS SD Card");
+		device->setProperty("IOMediaIcon", icon);
 		device->setProperty("Protocol Characteristics", protocol);
 		device->setProperty("Physical Interconnect Location", "External");
 		device->setProperty("removable", true);
@@ -150,6 +156,9 @@ hakios_media_publish_card(unsigned unit, uint64_t bytes, uint64_t part_start, ui
 	}
 	OSSafeReleaseNULL(kind);
 	OSSafeReleaseNULL(place);
+	OSSafeReleaseNULL(bundle);
+	OSSafeReleaseNULL(file);
+	OSSafeReleaseNULL(icon);
 	OSSafeReleaseNULL(protocol);
 	OSSafeReleaseNULL(device);      /* (the registry holds it) */
 	return error;

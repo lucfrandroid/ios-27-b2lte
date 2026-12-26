@@ -1,6 +1,6 @@
 # Galaxy S10 sous iOS 27 : ce qui marche, ce qui manque
 
-26 décembre 2026, d'après `boot-hw56`. « Marche » veut dire vu ou mesuré sur le téléphone.
+26 décembre 2026, d'après `boot-hw57`. « Marche » veut dire vu ou mesuré sur le téléphone.
 
 ## ✅ Marche
 
@@ -20,7 +20,7 @@
 
 | N° | Fonction | État | Où on en est | Effort |
 |---|---|---|---|---|
-| 1 | Fluidité et jeux 3D | 🔄 | trop lent dans les scènes lourdes ; bords lissés et textures au loin corrigés, à vérifier (hw56) | continu |
+| 1 | Fluidité et jeux 3D | 🔄 | trop lent dans les scènes lourdes ; bords lissés et textures au loin corrigés, à vérifier (hw57) | continu |
 | 2 | Vraie veille (batterie) | 🔄 | commencée le 26 décembre | environ une semaine |
 | 3 | Données mobiles (4G) | 🔄 | commencées le 26 décembre ; un S20 le fait | 4 à 8 semaines |
 | 4 | GPS | ⬜ | incertain, programme fermé de Broadcom | 10 jours ou plus |
@@ -37,7 +37,7 @@
 | 10 | Caméra avant | ⬜ | faisable | plusieurs jours |
 | 11 | Code de verrouillage | ⬜ | pas essayé | inconnu |
 | 12 | Écran éteint contre l'oreille | ⬜ | même puce que la rotation, qui marche | quelques jours |
-| 13 | Équilibre de la stéréo | 🔄 | haut-parleur du haut monté de 6 dB (hw56), à écouter | presque fini |
+| 13 | Équilibre de la stéréo | 🔄 | haut-parleur du haut monté de 6 dB (hw57), à écouter | presque fini |
 
 ### 3. En plus
 
@@ -64,7 +64,7 @@
 | ❌ App Store, compte Apple | il faudrait imiter les certificats d'Apple |
 | ❌ Empreinte digitale | iOS exige la puce de sécurité d'Apple |
 | ❌ NFC, Apple Pay | iOS attend une autre puce |
-| ❌ Les 2 derniers cœurs du processeur | le 7ᵉ est écrit, à essayer (hw54) ; le 8ᵉ sert au stockage, il faut d'abord un pilote direct |
+| ❌ Le 8ᵉ cœur du processeur | le 7ᵉ marche (hw57) ; le 8ᵉ sert au stockage, il faudrait d'abord un pilote direct |
 
 **Appels d'urgence :** ne jamais compter sur ce téléphone.
 

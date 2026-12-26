@@ -1070,21 +1070,30 @@ apfs_rw_rename(struct vnop_rename_args *ap)
 
 /*
  * renamex_np(2): RENAME_SWAP exchanges two names (iOS saves files "atomically" so -- usermanagerd's sessions among
- * them), RENAME_EXCL refuses an existing target.
+ * them), RENAME_EXCL refuses an existing target, RENAME_SECLUDE a file somebody has open (assetsd puts every edited
+ * photograph in the library with it, and tries again on EBUSY).
  */
 static int
 apfs_rw_renamex(struct vnop_renamex_args *ap)
 {
-	if (ap->a_flags & ~(VFS_RENAME_SWAP | VFS_RENAME_EXCL)) {
+	vfs_rename_flags_t flags = ap->a_flags & ~VFS_RENAME_SECLUDE;
+
+	if (flags & ~(VFS_RENAME_SWAP | VFS_RENAME_EXCL)) {
 		return ENOTSUP;
 	}
-	if (ap->a_flags == VFS_RENAME_EXCL) {
+	if ((ap->a_flags & VFS_RENAME_SECLUDE) && vnode_isreg(ap->a_fvp) && vnode_isinuse(ap->a_fvp, 0)) {
+		return EBUSY;
+	}
+	if (flags == 0) {
+		return rw_rename(ap->a_fdvp, ap->a_fvp, ap->a_fcnp, ap->a_tdvp, ap->a_tvp, ap->a_tcnp, 0);
+	}
+	if (flags == VFS_RENAME_EXCL) {
 		if (ap->a_tvp != NULLVP) {
 			return EEXIST;
 		}
 		return rw_rename(ap->a_fdvp, ap->a_fvp, ap->a_fcnp, ap->a_tdvp, NULLVP, ap->a_tcnp, 0);
 	}
-	if (ap->a_flags != VFS_RENAME_SWAP) {
+	if (flags != VFS_RENAME_SWAP) {
 		return EINVAL;
 	}
 	if (ap->a_tvp == NULLVP) {
@@ -2636,7 +2645,8 @@ apfs_rw_vfs_getattr(mount_t mp, struct vfs_attr *fsap, __unused vfs_context_t ct
 		    VOL_CAP_FMT_WRITE_GENERATION_COUNT;
 		cap->capabilities[VOL_CAPABILITIES_INTERFACES] =
 		    VOL_CAP_INT_ATTRLIST | VOL_CAP_INT_ADVLOCK | VOL_CAP_INT_FLOCK | VOL_CAP_INT_EXTENDED_SECURITY |
-		    VOL_CAP_INT_EXTENDED_ATTR | VOL_CAP_INT_RENAME_SWAP | VOL_CAP_INT_RENAME_EXCL | VOL_CAP_INT_CLONE;
+		    VOL_CAP_INT_EXTENDED_ATTR | VOL_CAP_INT_RENAME_SWAP | VOL_CAP_INT_RENAME_EXCL | VOL_CAP_INT_RENAME_SECLUDE |
+		    VOL_CAP_INT_CLONE;
 		cap->valid[VOL_CAPABILITIES_FORMAT] =
 		    VOL_CAP_FMT_PERSISTENTOBJECTIDS | VOL_CAP_FMT_SYMBOLICLINKS | VOL_CAP_FMT_HARDLINKS | VOL_CAP_FMT_JOURNAL |
 		    VOL_CAP_FMT_JOURNAL_ACTIVE | VOL_CAP_FMT_NO_ROOT_TIMES | VOL_CAP_FMT_SPARSE_FILES | VOL_CAP_FMT_ZERO_RUNS |
@@ -2648,7 +2658,7 @@ apfs_rw_vfs_getattr(mount_t mp, struct vfs_attr *fsap, __unused vfs_context_t ct
 		    VOL_CAP_INT_EXCHANGEDATA | VOL_CAP_INT_COPYFILE | VOL_CAP_INT_ALLOCATE | VOL_CAP_INT_VOL_RENAME |
 		    VOL_CAP_INT_ADVLOCK | VOL_CAP_INT_FLOCK | VOL_CAP_INT_EXTENDED_SECURITY | VOL_CAP_INT_USERACCESS |
 		    VOL_CAP_INT_MANLOCK | VOL_CAP_INT_EXTENDED_ATTR | VOL_CAP_INT_NAMEDSTREAMS | VOL_CAP_INT_RENAME_SWAP |
-		    VOL_CAP_INT_RENAME_EXCL | VOL_CAP_INT_CLONE;
+		    VOL_CAP_INT_RENAME_EXCL | VOL_CAP_INT_RENAME_SECLUDE | VOL_CAP_INT_CLONE;
 		VFSATTR_SET_SUPPORTED(fsap, f_capabilities);
 	}
 	VFSATTR_RETURN(fsap, f_owner, 0);

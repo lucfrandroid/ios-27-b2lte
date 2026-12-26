@@ -631,6 +631,29 @@ scenario_place(void)
 	}
 }
 
+/* in the dark: the frames as long as the fewest a second allow, what is missing by digital gain, and a wish followed at once */
+static void
+scenario_dark(void)
+{
+	struct hakios_camera_frame f = { .exposure_lines = 50512, .gain = 512, .frame_lines = 50560, .frame_lines_min = 25280,
+		.gain_unity = 32, .gain_max = 512, .margin = 48, .line_ns = 1318 };
+	struct isp_stats s = { .mean = { 40, 40, 40 }, .bright = 100 };
+	struct hakios_camera_command c;
+
+	CHECK(isp_longest_frame(&f, 0) == 50560 && isp_longest_frame(&f, 2) == 50560 && isp_longest_frame(&f, 30) >= 25280 &&
+	    isp_longest_frame(&f, 30) < 25300 && isp_longest_frame(&f, 60) == 25280, "the longest frame for 0, 2, 30 and 60 a second");
+	isp_init(&isp);
+	isp.max_frame_lines = isp_longest_frame(&f, 15);
+	CHECK(isp_ae(&isp, &f, &s, &c) && c.a > 50000 && c.c <= 50560, "15 a second: %u lines of %u", c.a, c.c);
+	s.mean[1] = 0.15 * 959;                                 /* right as it is: nothing to change, until 30 are wanted */
+	isp_init(&isp);
+	isp.max_frame_lines = isp_longest_frame(&f, 15);
+	CHECK(!isp_ae(&isp, &f, &s, &c), "a right exposure is left alone");
+	isp.max_frame_lines = isp_longest_frame(&f, 30);
+	CHECK(isp_ae(&isp, &f, &s, &c) && c.c < 25300 && c.a + f.margin <= c.c && c.b == 512 && isp.digital > 1.9 && isp.digital < 2.1,
+	    "30 a second: %u lines of %u, gain %u, digital %.2f", c.a, c.c, c.b, isp.digital);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -643,6 +666,7 @@ main(int argc, char **argv)
 		{ "quick", scenario_quick },
 		{ "turn", scenario_turn },
 		{ "place", scenario_place },
+		{ "dark", scenario_dark },
 	};
 
 	if (argc < 2) {

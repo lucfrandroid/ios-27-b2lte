@@ -236,6 +236,14 @@ isp_measure(const struct isp *isp, const struct hakios_camera_frame *f, const ui
 	}
 }
 
+uint32_t
+isp_longest_frame(const struct hakios_camera_frame *f, double fps)
+{
+	double most = 2.0 * f->frame_lines_min, lines = fps > 0 && f->line_ns != 0 ? 1e9 / (fps * f->line_ns) : most;
+
+	return (uint32_t)(lines > most ? most : lines < f->frame_lines_min ? f->frame_lines_min : lines);
+}
+
 /*
  * Green's mean towards 15 % of white, unless that would put 1 % of the picture into white. The
  * exposure, longest first: the frame's lines at the shortest frame, then gain to 16x, then frames up
@@ -260,7 +268,7 @@ isp_ae(struct isp *isp, const struct hakios_camera_frame *f, const struct isp_st
 		ratio = 0.9 * WHITE / bright > target / mean * 0.5 ? 0.9 * WHITE / bright : target / mean * 0.5;
 	}
 	ratio = ratio < 0.25 ? 0.25 : ratio > 4 ? 4 : ratio;
-	if (ratio > 0.94 && ratio < 1.06) {
+	if (ratio > 0.94 && ratio < 1.06 && f->frame_lines <= longest) {
 		return false;
 	}
 	want = now * pow(ratio, 0.7);

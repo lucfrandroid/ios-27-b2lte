@@ -222,6 +222,7 @@ static CFTypeID CFStringGetTypeID(void) { return T_STRING; }
 static CFTypeID CFNumberGetTypeID(void) { return T_NUMBER; }
 static CFTypeID CFBooleanGetTypeID(void) { return T_BOOLEAN; }
 static CFTypeID CFDictionaryGetTypeID(void) { return T_DICTIONARY; }
+static CFTypeID CFNullGetTypeID(void) { return ~0ul; }        /* (none is made here) */
 static CFTypeID CFArrayGetTypeID(void) { return T_ARRAY; }
 static CFTypeID CVPixelBufferPoolGetTypeID(void) { return T_POOL; }
 static CFTypeID CFGetTypeID(CFTypeRef p) { return counted_object(p) ? ((const struct cf *)p)->type : 0; }
@@ -792,6 +793,14 @@ static void *test_dlsym(void *handle, const char *name);
 
 /* ---- the files ------------------------------------------------------------------------------------------------- */
 
+/* (no hw.camera_min_fps in this kernel: what the graph asks for stands) */
+static int
+test_sysctlbyname(__attribute__((unused)) const char *name, __attribute__((unused)) void *old, __attribute__((unused)) size_t *old_size,
+    __attribute__((unused)) void *new, __attribute__((unused)) size_t new_size)
+{
+	return -1;
+}
+
 #define malloc(n)                       counted_malloc(n)
 #define calloc(n, s)                    counted_calloc(n, s)
 #define free(p)                         counted_free(p)
@@ -800,6 +809,7 @@ static void *test_dlsym(void *handle, const char *name);
 #define write                           test_write
 #define close                           test_close
 #define dlsym                           test_dlsym
+#define sysctlbyname                    test_sysctlbyname
 #define pthread_setname_np(name)        pthread_setname_np(pthread_self(), name)
 /* (as cameracaptured's library builds it, with iOS 27's formats; Darwin's uint64_t is an unsigned long long, and the
  * file's initializers leave the fields at the end to be zero) */
@@ -818,6 +828,7 @@ static void *test_dlsym(void *handle, const char *name);
 #undef write
 #undef close
 #undef dlsym
+#undef sysctlbyname
 
 /* CoreMedia's derived objects, as the file lays out their tables */
 static OSStatus

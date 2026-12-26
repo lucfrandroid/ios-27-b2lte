@@ -83,6 +83,8 @@ struct isp {
 };
 
 void isp_init(struct isp *isp);
+/* max_frame_lines for at least this many frames a second (0: no wish): never under the mode's own frame nor over twice it */
+uint32_t isp_longest_frame(const struct hakios_camera_frame *f, double fps);
 /*
  * Whether a frame's header is one these functions can read within its lines: RAW10 (format 1) or 16 bits a pixel
  * (format 2), at least 4x4 pixels, and each line long enough for them. What the kernel's header says is to

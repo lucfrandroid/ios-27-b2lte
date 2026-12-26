@@ -14,7 +14,7 @@ the phone's device tree, and the owner's own `fimc_is_lib.bin` (looked at for it
 | Whole ISP from public registers | **No** | the registers are not published |
 | Whole ISP with Samsung's library in our kernel | Possible on paper, **not advised now** | 4 to 8 weeks [G], may fail |
 | MCSC alone (scaler and conversion) | Would work, **no gain** | 3 to 5 days [G] |
-| Raw frames packed by the camera's DMA | **Yes, first**: saves up to about 20 ms a frame | half a day and one test [G] |
+| Raw frames packed by the camera's DMA | **No longer worth it**: under 1 ms a frame since `ccdc0265` (below) | half a day and one test [G] |
 | Picture made by the GPU | **Yes, second**: takes the 40 ms of processor away | 1 to 2 weeks [G] |
 
 So there is no `drivers/board/s10_isp.c`: it would switch on blocks that cannot be told what to do.
@@ -32,6 +32,12 @@ hw41, preview 1654x1240, 60-frame averages (`camera: timing:`), the last of four
 
 More than half of a frame's time is not picture making: it is the kernel packing 16-bit pixels into RAW10, which
 `camera_isp.c` then unpacks. Without it a frame would take about 19 ms, enough for 30 a second (a calculation, not measured).
+
+**Since `ccdc0265` (26 December) that is over:** the reader takes the 16-bit pixels as they are. The kernel's own lines
+(`s10_camera: frame N given in`, hw44 to hw49) say 1.1 to 2.5 ms a frame most times (8.2 ms at worst), of which 0.3 to 1.8 ms
+the cache flush. [M] The `read` of the `timing:` lines up to hw49 (18 to 53 ms) is nearly all waiting for the sensor to end the
+next frame. At 15 frames a second it was the exposure: 50512 lines, 66.6 ms, gain at its most (hw46, 20 of 20 lines), the 15 a
+second being the least iOS asks for. `hw.camera_min_fps=30` holds 30, with more noise.
 
 ## Why not from public registers
 
@@ -80,7 +86,7 @@ it. [V] That it does not matter to us is a guess.
 
 ## What to do instead
 
-1. **Packed raw frames.** The format register of the camera's DMA (`DMA_FORMAT`, +0x04) has `DMA_N_PACK10`, bit 6, on chips
+1. **Packed raw frames** (written before `ccdc0265`; not worth it now). The format register of the camera's DMA (`DMA_FORMAT`, +0x04) has `DMA_N_PACK10`, bit 6, on chips
    after the first revision, and `STORAGE_MODE`, bit 4, which stores a packet's bytes as they came. [V] The second should be
    MIPI RAW10, exactly what `/dev/hakios-camera` gives. [G] Samsung's driver sets neither for a RAW10 sensor. [V]
    Test: one frame with each, compared with a 16-bit one of a still scene. To find out: the order of the bits, the length of a

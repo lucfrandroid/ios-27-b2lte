@@ -36,6 +36,8 @@
  *   s10_cam_focus=1    the lens too (default 0: never addressed)
  *   cam_turn=0         the preview turned by VideoToolbox, not by the processor (default 1): what the sysctl
  *                      hw.camera_cpu_turn, which components/camera/src/camera_rotate.c reads for each picture, starts with
+ *   cam_min_fps=N      in the dark, at least N frames a second (15 to 30): a shorter exposure, the rest by digital gain, so
+ *                      more noise. Default 0: what iOS asks for (15). Also the sysctl hw.camera_min_fps, while it runs.
  */
 #include <kern/clock.h>
 #include <kern/locks.h>
@@ -63,6 +65,10 @@ extern const uint8_t *hakios_image_file(const char *dir, const char *name, uint6
 static int32_t cpu_turn = 1;
 SYSCTL_INT(_hw, OID_AUTO, camera_cpu_turn, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &cpu_turn, 0,
     "1: the camera's preview is turned by the processor, 0: by VideoToolbox");
+
+static int32_t min_fps = 0;
+SYSCTL_INT(_hw, OID_AUTO, camera_min_fps, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &min_fps, 0,
+    "the fewest frames a second in the dark, 15 to 30 (more noise); 0: what iOS asks for");
 
 static LCK_GRP_DECLARE(s10_cam_group, "s10-camera");
 static LCK_MTX_DECLARE(cam_lock, &s10_cam_group);       /* the hardware: start, stop, a command */
@@ -1037,6 +1043,7 @@ hakios_s10_camera_init(void)
 	}
 	(void)PE_parse_boot_argn("s10_cam_focus", &focus_asked, sizeof(focus_asked));
 	(void)PE_parse_boot_argn("cam_turn", &cpu_turn, sizeof(cpu_turn));
+	(void)PE_parse_boot_argn("cam_min_fps", &min_fps, sizeof(min_fps));
 	if (!map_sensor()) {
 		hakios_say("s10_camera: the pins' clocks are off, or they are not mapped: no camera\n");
 		return;

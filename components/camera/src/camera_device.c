@@ -46,6 +46,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/sysctl.h>
 #include <time.h>
 #include <unistd.h>
 #include "camera_isp.h"
@@ -1815,8 +1816,10 @@ worker(void *context)
 		struct hakios_camera_command c;
 
 		if (window_start == 0) window_start = r0;
-		t_wait += r0 - mark;
-		t_read += r1 - r0;
+		/* (read() waits for the sensor to end the frame: that is no work, and most of a frame's time in the dark) */
+		uint64_t done = f->time > r0 && f->time < r1 ? f->time : r0;
+		t_wait += done - mark;
+		t_read += r1 - done;
 		isp_measure(&isp, f, raw, &st);
 		isp_awb(&isp, &st);
 		if (f->sensor != tuned_for) {
@@ -1832,6 +1835,13 @@ worker(void *context)
 		isp_tune(&isp, lux, cct);
 		isp.zoom = s->zoom;
 		isp.turned = f->upside_down;
+		/* (the fewest frames a second: iOS's wish, or hw.camera_min_fps where that is more) */
+		int min_fps = 0;
+		size_t size = sizeof(min_fps);
+		if (sysctlbyname("hw.camera_min_fps", &min_fps, &size, NULL, 0) != 0) {
+			min_fps = 0;
+		}
+		isp.max_frame_lines = isp_longest_frame(f, fmax(s->min_fps, min_fps));
 		if (isp_ae(&isp, f, &st, &c)) {
 			(void)write(device, &c, sizeof(c));
 		}
@@ -1925,9 +1935,9 @@ worker(void *context)
 		if (++window_frames == 60) {
 			double span = (double)(mark - window_start) * tb.numer / tb.denom / 1e9, k = (double)tb.numer / tb.denom / 1e6 / 60;
 
-			say("timing: 60 frames in %.2f s (%.1f a second); a frame: waiting %.1f ms, read %.1f, statistics %.1f, focus %.1f; "
+			say("timing: 60 frames in %.2f s (%.1f a second, the sensor's %.1f); a frame: waiting for it %.1f ms, read %.1f, statistics %.1f, focus %.1f; "
 			    "pictures on %.1f cores (%.1f ms of processor a picture), %llu given, %.1f ms old; %s %.1f ms x %llu, %s %.1f x %llu, %s %.1f x %llu", span,
-			    60 / span, t_wait * k, t_read * k, t_stats * k, t_af * k, render_wall ? (double)render_busy / render_wall : 0.0,
+			    60 / span, f->frame_lines && f->line_ns ? 1e9 / ((double)f->frame_lines * f->line_ns) : 0.0, t_wait * k, t_read * k, t_stats * k, t_af * k, render_wall ? (double)render_busy / render_wall : 0.0,
 			    given ? render_cpu_ns / 1e6 / given : 0.0, (unsigned long long)given, given ? given_age * k * 60 / given : 0.0,
 			    output_names[0], n_out[0] ? t_out[0] * k * 60 / n_out[0] : 0.0, (unsigned long long)n_out[0], output_names[1],
 			    n_out[1] ? t_out[1] * k * 60 / n_out[1] : 0.0, (unsigned long long)n_out[1], output_names[2],

@@ -63,6 +63,10 @@ gyroscope events of Apple's own gyroscope service, in radians per second on the 
 full, said by Darwin's power source in minutes from the charge and an averaged current (its 0701;
 `drivers/board/battery_core.h`, `drivers/board/battery.c`, `drivers/iokit/BoardBattery.cpp`).
 
+Jesvi-iOS (the Galaxy S20): how a kernel without loadable extensions takes in Apple's `lifs.kext` follows its
+`redwood_kextload.c`, `RedwoodKextLoad.cpp` and `redwood_pmap_kernel_text()`, under the APSL 2.0
+(`drivers/iokit/LifsKext.cpp`, `hakios_kernel_text()` in `arch/arm64/kernel/vm_bsd.c`). The extension itself is Apple's and not here.
+
 ## Excluded from this repository
 
 Firmware and binaries of others are not repository content; `tools/check-publishable.sh` looks for them:

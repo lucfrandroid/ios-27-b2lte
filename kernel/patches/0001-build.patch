@@ -229,7 +229,7 @@ diff --git a/iokit/IOKit/IOCircularDataQueueImplementation.h b/iokit/IOKit/IOCir
 diff --git a/iokit/conf/files b/iokit/conf/files
 --- a/iokit/conf/files
 +++ b/iokit/conf/files
-@@ -80,6 +80,23 @@ iokit/Kernel/IOSubMemoryDescriptor.cpp			optional iokitcpp
+@@ -80,6 +80,24 @@ iokit/Kernel/IOSubMemoryDescriptor.cpp			optional iokitcpp
  iokit/Kernel/IOGuardPageMemoryDescriptor.cpp		optional iokitcpp
  
  iokit/Kernel/IOPlatformExpert.cpp			optional iokitcpp
@@ -245,6 +245,7 @@ diff --git a/iokit/conf/files b/iokit/conf/files
 +iokit/Kernel/S10Wifi.cpp			optional iokitcpp
 +iokit/Kernel/S10MfcSurface.cpp		optional iokitcpp
 +iokit/Kernel/BoardMedia.cpp			optional iokitcpp
++iokit/Kernel/LifsKext.cpp			optional iokitcpp
 +iokit/Kernel/MiniFairPlay.cpp				optional iokitcpp
 +iokit/Kernel/MiniIOHIDResource.cpp			optional iokitcpp
 +iokit/Kernel/MiniAppleKeyStore.cpp			optional iokitcpp
@@ -253,7 +254,7 @@ diff --git a/iokit/conf/files b/iokit/conf/files
  iokit/Kernel/IOPlatformIO.cpp				optional iokitcpp
  
  iokit/Kernel/IOCPU.cpp					optional iokitcpp
-@@ -111,8 +128,10 @@ iokit/Tests/TestServices/TestIODeviceMemoryRosetta.cpp optional iokitcpp
+@@ -111,8 +129,10 @@ iokit/Tests/TestServices/TestIODeviceMemoryRosetta.cpp optional iokitcpp
  iokit/Tests/TestServices/TestIOUserClient2022Entitlements.cpp optional iokitcpp
  iokit/Tests/TestServices/TestIOServiceUserNotification.cpp optional iokitcpp
  iokit/Tests/TestServices/TestIODataQueues.cpp optional iokitcpp

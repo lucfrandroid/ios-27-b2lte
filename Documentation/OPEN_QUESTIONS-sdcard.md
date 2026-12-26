@@ -24,10 +24,25 @@ can write to a card.
 
 - Shipped: `com.apple.fskit.exfat.appex` and `com.apple.fskit.msdos.appex` (exFAT, FAT), `fskitd`, `fskit_helper`,
   `userfsd`, `diskarbitrationd`. They read the disk in user space.
-- `fskitd` mounts through **`lifs.kext`**, which gives the kernel a file system served by a program. This kernel loads no
-  kexts, so that is what is missing. It is in the system volume (`/System/Library/Extensions/lifs.kext`, 379 KB, arm64e).
-- All 510 names it imports are in our kernel. Its pointer authentication is only of the kind that older processors skip
-  (`pacibsp`, `autibsp`, `bti`), so its code needs no change for the S10's cores.
-- JESVI loads iOS 16.5's `lifs.kext` in the same way on the S20 (`redwood_kextload.c`, APSL 2.0) and Files shows the card
-  there. For 27.2 the loader must read chained fixups, which 16.5's had not. Whether structures that `lifs` shares with
-  the kernel changed between our XNU and 27.2's is not known: a difference would be a panic, not an error.
+- They mount through **`lifs.kext`**, which gives the kernel a file system served by a program. It is in the system volume
+  (`/System/Library/Extensions/lifs.kext`, 379 KB). `lifs=1` loads it, and no other extension (`drivers/iokit/LifsKext.cpp`).
+
+## `lifs=1`: what was checked, on the Mac only
+
+- The file is taken by its SHA-256: the one of our image's tree, whose pointer authentication was rewritten there. Another
+  file, a missing name or a class whose functions lie elsewhere is refused with one line, "lifs: REFUSED: ...".
+- `tools/lifs-check.py`: its 510 imports are in our kernel, and the virtual functions of its 8 classes lie where ours have
+  them. To be run again with each kernel. `workbench/lifs_test.c` links the real file with the loader's own code.
+- Read side by side with the `lifs.kext` of the KDK of 26.5, which is this XNU's: the same arguments of the vnode and
+  volume operations at the same offsets, the same structures. That is reading, not running.
+- Three of its instructions (LDAPR) do not exist on the M4 cores and are not emulated in the kernel: made LDAR when loaded.
+- Its mounts are read only, whatever is asked, so is the disk. What it logs is written without its strings.
+
+## `lifs=1`: not known
+
+- **It has never run.** A difference that was missed would be a panic. Off by default.
+- Whether iOS then mounts the card: `diskarbitrationd` to `userfsd` to `lifs` is what the files suggest. It may wait for a
+  user at the console or for the device to be unlocked.
+- iOS also puts a file system of its own in memory through `lifs` (`/var/mobile/Library/LiveFiles`). Read only like the
+  rest, it may fail to make its folders there.
+- The way in follows JESVI, who loads iOS 16.5's `lifs.kext` on the S20 (`redwood_kextload.c`, APSL 2.0).

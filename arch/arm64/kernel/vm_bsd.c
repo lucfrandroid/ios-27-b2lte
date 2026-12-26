@@ -6,6 +6,7 @@
  *                                 its kin): one that must not wait for a lock held by a thread that may itself be
  *                                 waiting for memory
  *   hakios_jit_line_hold()        the kernel's own address of a line of the current task's JIT code (a64emu.c)
+ *   hakios_kernel_text()          memory of the kernel's made its code (iokit/Kernel/LifsKext.cpp)
  */
 #include <kern/thread.h>
 #include <kern/task.h>
@@ -15,6 +16,9 @@
 #include <vm/vm_object_internal.h>
 #include <vm/vm_page_internal.h>
 #include <vm/pmap.h>
+#include <arm/caches_internal.h>
+#include <arm/pmap/pmap_internal.h>
+#include <arm64/tlb.h>
 
 bool hakios_vm_privileged(void);
 
@@ -87,4 +91,45 @@ void
 hakios_jit_line_release(void *held)
 {
 	vm_object_unlock((vm_object_t)held);
+}
+
+int hakios_kernel_text(vm_offset_t va, vm_size_t size);
+
+/*
+ * [va, va + size), whole pages of kernel_map that hold code now, made read only and the kernel's to run; never a program's. 0, or -1
+ * and nothing changed. pmap_enter() refuses such a mapping and pmap_protect() never clears PNX, and every table over the kernel's
+ * dynamic memory forbids it for all below it (ARM_DYNAMIC_TABLE_XN), so that goes too: each other page keeps its own PNX.
+ * After redwood_pmap_kernel_text() in Jesvi-iOS' xnu/redwood.patch, APSL 2.0.
+ */
+int
+hakios_kernel_text(vm_offset_t va, vm_size_t size)
+{
+	const pt_attr_t *const attr = pmap_get_pt_attr(kernel_pmap);
+	const vm_offset_t end = va + size;
+
+	for (vm_offset_t at = va; at < end; at += PAGE_SIZE) {
+		pt_entry_t *pte = pmap_pte(kernel_pmap, at);
+
+		if (pte == NULL || (*pte & ARM_PTE_TYPE_MASK) != ARM_PTE_TYPE_VALID || (*pte & ARM_PTE_HINT_MASK) != 0) {
+			return -1;
+		}
+	}
+	CleanPoU_DcacheRegion(va, size);
+	for (vm_offset_t at = va; at < end; at += PAGE_SIZE) {
+		pt_entry_t *pte = pmap_pte(kernel_pmap, at);
+
+		/* (write_pte() writes all the entries of a page of ours: four, on tables of 4 KB) */
+		write_pte(pte, (*pte & ~(ARM_PTE_APMASK | ARM_PTE_PNX)) | ARM_PTE_AP(AP_RONA) | ARM_PTE_NX);
+		for (unsigned level = pt_attr_root_level(attr); level < pt_attr_leaf_level(attr); level++) {
+			tt_entry_t *tte = pmap_ttne(kernel_pmap, level, at);
+
+			if (tte != NULL && tte_is_table(*tte)) {
+				os_atomic_andnot(tte, ARM_TTE_TABLE_PXN, relaxed);
+			}
+		}
+	}
+	__builtin_arm_dsb(DSB_ISH);
+	flush_mmu_tlb();                /* all of it: the tables' entries are kept apart from the pages' */
+	InvalidatePoU_IcacheRegion(va, size);
+	return 0;
 }

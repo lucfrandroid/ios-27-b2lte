@@ -40,6 +40,7 @@ extern void hakios_s10_audio_init(void);        /* bsd/dev/board/s10_audio.c */
 extern void hakios_s10_mic_init(void);          /* bsd/dev/board/s10_mic.c */
 extern void hakios_s10_backlight_init(void);    /* bsd/dev/board/s10_backlight.c */
 extern void hakios_s10_sleep_init(void);        /* bsd/dev/board/s10_sleep.c */
+extern void hakios_s10_sd_init(void);           /* bsd/dev/board/s10_sd.c */
 extern void hakios_s10_ssp_init(void);          /* bsd/dev/board/s10_ssp.c */
 extern void hakios_s10_haptic_init(void);       /* bsd/dev/board/s10_haptic.c */
 extern void hakios_s10_torch_init(void);        /* bsd/dev/board/s10_torch.c */
@@ -173,6 +174,7 @@ hakios_drivers_init(void)
 	hakios_s10_torch_init();       /* boot-arg s10_torch=1: the Galaxy S10's flashlight, /dev/hakios-torch */
 	hakios_s10_camera_init();      /* boot-arg s10_cam=N: the Galaxy S10's rear wide camera, /dev/hakios-camera */
 	hakios_s10_mfc_init();         /* boot-arg s10_mfc=N: the Galaxy S10's video decoder, /dev/hakios-mfc */
+	hakios_s10_sd_init();          /* boot-arg s10_sd=1: the Galaxy S10's SD card, looked at, read only */
 	hakios_s10_cp_init();          /* boot-arg s10_cp=1: a look at the Galaxy S10's modem, read only */
 	if (CONFIG_VIRTIO_SOUND) {
 		hakios_virtio_sound_init();  /* boot-arg virtio_sound=1: QEMU's sound device */

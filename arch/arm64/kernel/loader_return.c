@@ -71,6 +71,7 @@ extern void hakios_mic_quiesce(void);
 extern void hakios_bt_uart_quiesce(void);
 extern void hakios_ufs_quiesce(void);
 extern void hakios_ufs_close(void);
+extern void hakios_panic_reset(const char *text, size_t length);   /* drivers/board/usb_tools.c: with panic_twrp=1, does not come back */
 extern void hakios_virtio_net_quiesce(void);
 extern void hakios_virtio_input_quiesce(void);
 extern void hakios_virtio_sound_quiesce(void);
@@ -618,6 +619,9 @@ loader_return(void)
 	static bool quiescing;
 
 	hakios_ufs_close();             /* no read of the storage in flight from here on */
+	if (debug_buf_base != NULL && debug_buf_ptr > debug_buf_base && (size_t)(debug_buf_ptr - debug_buf_base) < 256 * 1024) {
+		hakios_panic_reset(debug_buf_base, (size_t)(debug_buf_ptr - debug_buf_base));
+	}
 #if defined(GENERIC_PSCI_SMP)
 	/*
 	 * With more than one processor: the others switch themselves off first, and the rest of

@@ -669,7 +669,7 @@ cmd_lsreset(bool springboard)
  *   and SYSIP_DAT0 (0x0810) = 0xFF (exynos-reboot.c, REBOOT_MODE_RECOVERY).
  * The PMU is the SoC's (0x15860000), not the PMIC. Only these four registers are written; the two recovery values are
  * read back, and on a mismatch nothing more is written (the phone stays on the spinner, as before). Halt and panic are
- * left as they were (a panic keeps waiting, its log is read in TWRP).
+ * left as they were (a panic keeps waiting, its log is read in TWRP; panic_twrp=1 has it go there by itself).
  */
 #define PMU_BASE                ((uint32_t)B2L_SOC_PMU_PA)
 #define PMU_RST_STAT            0x0404u
@@ -685,6 +685,7 @@ extern void hakios_var_orderly_end(void);       /* ufs.c: the data volume's last
 
 static volatile uint8_t *pmu;   /* mapped once at boot: the restart path must not allocate */
 static bool to_recovery;
+static uint32_t panic_twrp;     /* boot-arg: hakios_panic_reset() */
 
 static int
 b2l_halt_restart(unsigned int type)
@@ -720,6 +721,7 @@ b2l_reset_install(void)
 	int on = 1;
 
 	PE_parse_boot_argn("b2l_reset", &on, sizeof(on));
+	(void)PE_parse_boot_argn("panic_twrp", &panic_twrp, sizeof(panic_twrp));
 	/* HakiOS port: put in front of the kernel's own (a PSCI reset cannot ask S-Boot for recovery) */
 	if (!on) {
 		printf("B2L RESET: not installed (b2l_reset=%d, PE_halt_restart %s)\n", on, PE_halt_restart ? "already set" : "unset");
@@ -728,6 +730,34 @@ b2l_reset_install(void)
 	pmu = (volatile uint8_t *)ml_io_map(PMU_BASE, 0x4000);
 	PE_halt_restart = b2l_halt_restart;
 	printf("B2L RESET: installed (PMU %s)\n", pmu ? "mapped" : "NOT mapped");
+}
+
+/*
+ * panic_twrp=1: after a panic the phone goes to TWRP by itself. This reset keeps the memory, and with it the log of
+ * ramlog= (TWRP's /proc/last_kmsg); the one by the keys (power and volume down) does not: S-Boot clears it. Called with
+ * the other processors stopped or not, on any of them: nothing here waits, allocates or takes a lock.
+ */
+void hakios_panic_reset(const char *text, size_t length);
+void
+hakios_panic_reset(const char *text, size_t length)
+{
+	extern void loader_log_putc(char c);
+
+	if (panic_twrp != 1 || pmu == NULL) {
+		return;
+	}
+	/* (panic_spin_forever() has written it already; the debugger's way to a restart has not) */
+	loader_log_putc('\n');
+	for (size_t i = 0; i < length; i++) {
+		loader_log_putc(text[i]);
+	}
+	loader_log_putc('\n');
+	*(volatile uint32_t *)(pmu + PMU_INFORM3) = RESET_RECOVERY;
+	*(volatile uint32_t *)(pmu + PMU_SYSIP_DAT0) = REBOOT_RECOVERY;
+	*(volatile uint32_t *)(pmu + PMU_RST_STAT) = 0;
+	__asm__ volatile ("dsb sy" ::: "memory");       /* the log's last characters too, out of the write buffers */
+	*(volatile uint32_t *)(pmu + PMU_SWRESET) = SWRESET_TRIGGER;
+	delay(500 * 1000);
 }
 
 static volatile bool var_ended;

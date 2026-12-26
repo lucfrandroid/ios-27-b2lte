@@ -1089,6 +1089,111 @@ static const struct NmbSurfacePlane n12_b3a8 = {.offset = 4096, .bytes_per_row =
                                                 .width = W, .height = H, .chroma_offset = B3A8_ALPHA,
                                                 .chroma_bytes_per_row = B3A8_APITCH};
 
+/* A plane whose rows the GPU does not take ('420f' of 2212 pixels, 2416 bytes a row, from Photos): R8Uint and R32Uint
+ * textures over its luma build on a shadow at 64-byte rows, the surface's bytes reach it before a pass, what two
+ * textures over the one plane were given in one pass both reach the surface, its other bytes and its padding are left
+ * alone, and the CPU's accesses and copies are the surface's own. */
+static void
+test_rows_unaligned(void)
+{
+   enum { RW = 2212, RH = 6, RP = 2416, LEN = 32768, AT = 4096 + 16 };
+   struct n11_frame fr;
+   if (!n11_open(&fr)) {
+      CHECK(false, "the frame: %s", mmd_last_error());
+      n11_close(&fr);
+      return;
+   }
+   uint8_t *mem = NULL, *want = malloc(LEN);
+   CHECK(posix_memalign((void **)&mem, 16384, LEN) == 0 && want, "surface memory");
+   for (unsigned i = 0; i < LEN; i++)
+      mem[i] = (uint8_t)(i * 7 + (i >> 8));
+   memcpy(want, mem, LEN);
+   NmbBuffer *sbuf = mmd_buffer_new_no_copy(fr.dev, mem, LEN, 0);
+   const struct NmbSurfacePlane sp = {.offset = AT, .bytes_per_row = RP, .planar = true, .has_ycbcr = true,
+                                      .pixel_format = 0x34323066, .width = RW, .height = RH, .chroma_offset = 24576,
+                                      .chroma_bytes_per_row = RP};
+   const struct NmbTextureDescriptor d8 = {.type = 2, .format = 13, .width = RW, .height = RH, .levels = 1, .samples = 1,
+                                           .usage = 7};
+   struct NmbTextureDescriptor d32 = d8;
+   d32.format = 53;
+   d32.width = RW / 4;
+   NmbTexture *t8 = sbuf ? mmd_texture_new_iosurface(sbuf, &d8, &sp) : NULL;
+   NmbTexture *t8b = sbuf ? mmd_texture_new_iosurface(sbuf, &d8, &sp) : NULL;
+   NmbTexture *t32 = sbuf ? mmd_texture_new_iosurface(sbuf, &d32, &sp) : NULL;
+   CHECK(t8 && t8b && t32, "R8Uint and R32Uint over rows of %u bytes build: %s", RP, mmd_last_error());
+   if (t8 && t8b && t32) {
+      unsigned sub = 0;
+      void *s8 = NULL, *s8b = NULL, *s32 = NULL;
+      uint64_t gpu = 0, p8 = 0, p32 = 0;
+      struct mm_xr_stats st = {0};
+      CHECK(n11_pass(&fr, NULL, t8, 1, 1, NULL, &sub) && n11_pass(&fr, NULL, t8b, 1, 1, NULL, &sub) &&
+               n11_pass(&fr, NULL, t32, 1, 1, NULL, &sub), "passes that load and store them: %s", mmd_last_error());
+      mm_objects_texture_xr(t8b, &s8b, &gpu, &p8, &st);
+      mm_objects_texture_xr(t32, &s32, &gpu, &p32, &st);
+      mm_objects_texture_xr(t8, &s8, &gpu, &p8, &st);
+      unsigned same = 0;
+      for (unsigned y = 0; y < RH; y++)
+         same += !memcmp((uint8_t *)s8 + y * p8, mem + AT + y * RP, RW) &&
+                 !memcmp((uint8_t *)s32 + y * p32, mem + AT + y * RP, RW);
+      CHECK(same == RH && p8 % 64 == 0 && p32 % 64 == 0 && gpu % 64 == 0 && !memcmp(mem, want, LEN),
+            "the shadows hold the plane at rows of %llu and %llu bytes (%u rows right), the surface is unchanged",
+            (unsigned long long)p8, (unsigned long long)p32, same);
+
+      /* one pass writes a byte through each of two textures (the fake GPU draws nothing: written here) */
+      ((uint8_t *)s8)[2 * p8 + 5] ^= 0xff;
+      ((uint8_t *)s8b)[2 * p8 + 2211] ^= 0xff;
+      want[AT + 2 * RP + 5] ^= 0xff;
+      want[AT + 2 * RP + 2211] ^= 0xff;
+      struct NmbRenderPassDescriptor *pass = calloc(1, sizeof(*pass));
+      pass->colors[0] = (struct NmbPassAttachment){.texture = t8, .load = 1, .store = 1};
+      pass->colors[1] = (struct NmbPassAttachment){.texture = t8b, .load = 1, .store = 1};
+      pass->width = RW;
+      pass->height = RH;
+      NmbCommandBuffer *cb = mmd_command_buffer_new(fr.q);
+      NmbEncoder *e = cb ? mmd_render_encoder_new(cb, pass) : NULL;
+      CHECK(e && mmd_encoder_end(e) && mmd_command_buffer_commit(cb) && mmd_command_buffer_wait(cb, 1000) == 0,
+            "a pass into two textures over the one plane: %s", mmd_last_error());
+      mmd_command_buffer_release(cb);
+      free(pass);
+      CHECK(!memcmp(mem, want, LEN), "both writes are in the surface, nothing else is changed");
+
+      /* a pass that does not load stores every texel */
+      memset(s32, 0x5a, p32 * RH);
+      for (unsigned y = 0; y < RH; y++)
+         memset(want + AT + y * RP, 0x5a, RW);
+      CHECK(n11_pass(&fr, NULL, t32, 0, 1, NULL, &sub) && !memcmp(mem, want, LEN),
+            "a pass that begins from nothing stores all of it, and no padding");
+
+      /* the processors' side */
+      const uint64_t px[6] = {3, 1, 0, 4, 1, 1};
+      const uint8_t four[4] = {1, 2, 3, 4};
+      uint8_t got[4] = {0};
+      memcpy(want + AT + RP + 3, four, 4);
+      NmbTexture *v = mmd_texture_new_view(t8, 10, 0, NULL, NULL, true);
+      CHECK(mmd_texture_replace(t8, px, 0, 0, four, 4, 4, 4) && !memcmp(mem, want, LEN) && v &&
+               mmd_texture_get_bytes(v, got, 4, 4, 4, px, 0, 0) && !memcmp(got, four, 4),
+            "replaceRegion: writes the surface, getBytes: of a view reads it: %s", mmd_last_error());
+      NmbBuffer *out = mmd_buffer_new(fr.dev, 4096, 0, 0);
+      const uint64_t origin[3] = {0, 1, 0}, size[3] = {RW, 1, 1};
+      cb = mmd_command_buffer_new(fr.q);
+      e = cb ? mmd_blit_encoder_new(cb) : NULL;
+      CHECK(e && out && mmd_blit_texture_to_buffer(e, t8, 0, 0, origin, size, out, 0, RW, RW) && mmd_encoder_end(e) &&
+               mmd_command_buffer_commit(cb) && mmd_command_buffer_wait(cb, 1000) == 0 &&
+               !memcmp(mmd_buffer_contents(out), want + AT + RP, RW),
+            "a row copied into a buffer: %s", mmd_last_error());
+      mmd_command_buffer_release(cb);
+      mmd_buffer_release(out);
+      mmd_texture_release(v);
+   }
+   mmd_texture_release(t32);
+   mmd_texture_release(t8b);
+   mmd_texture_release(t8);
+   mmd_buffer_release(sbuf);
+   n11_close(&fr);
+   free(mem);
+   free(want);
+}
+
 static void
 test_b3a8_sample(void)
 {
@@ -1290,6 +1395,7 @@ test_b3a8_store(void)
 void
 mm_test_n12_planes(void)
 {
+   test_rows_unaligned();
    test_b3a8_sample();
    test_b3a8_store();
 }

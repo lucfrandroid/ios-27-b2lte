@@ -2459,6 +2459,9 @@ struct mo_xr {
    /* BGR10_XR over a surface that is plain BGRA (mo_texture_new_bgra), NULL for the others: the surface's own pixels,
     * the shadow (the texture is a view of it, which holds it), and what the passes between the two sample, alpha 1 */
    NmbTexture *bgra, *shadow, *bgra_read, *shadow_read;
+   /* rows the GPU cannot take (mo_texture_new_rows): `shadow` holds the surface's own texels at rows it can; the texture's
+    * image is over that, its CPU side (on, base, row_pitch) the surface itself */
+   bool plain;
    /* a YCbCr texture the GPU converts (mo_ycc_gpu): its planes as the integers they hold, NULL for the others, and the
     * queue of the last conversion: the mirror tells the passes of that queue only that the shadow is right */
    NmbTexture *luma, *chroma;
@@ -2486,6 +2489,14 @@ mo_xr_root(NmbTexture *t)
    while (t && !t->xr && t->of)
       t = t->of;
    return t && t->xr ? t : NULL;
+}
+
+/* mo_xr_root, for what works on the shadow only: a plain one's CPU side is the surface (mo_texture_new_rows) */
+static NmbTexture *
+mo_xr_held(NmbTexture *t)
+{
+   NmbTexture *r = mo_xr_root(t);
+   return r && !r->xr->plain ? r : NULL;
 }
 
 static uint16_t
@@ -2605,6 +2616,10 @@ mo_xr_tables_make(void)
 static void
 mo_xr_row_to_half(const struct mo_xr *xr, const uint8_t *in, const uint8_t *alpha, uint16_t *out, uint64_t width)
 {
+   if (xr->plain) {
+      memcpy(out, in, width * xr->bpp);
+      return;
+   }
    const uint16_t *c = mo_xr_tables.to_half[xr->srgb], *a = mo_xr_tables.to_half[2];
    if (xr->x6) {
       const uint16_t *k = mo_xr_tables.x6_to_half[xr->srgb];
@@ -2640,6 +2655,10 @@ mo_xr_row_to_half(const struct mo_xr *xr, const uint8_t *in, const uint8_t *alph
 static void
 mo_xr_row_from_half(const struct mo_xr *xr, const uint16_t *in, uint8_t *out, uint8_t *alpha, uint64_t width)
 {
+   if (xr->plain) {
+      memcpy(out, in, width * xr->bpp);
+      return;
+   }
    const uint16_t *c = mo_xr_tables.to_code[xr->srgb], *a = mo_xr_tables.to_code[2];
    if (xr->x6) {
       const uint16_t *k = mo_xr_tables.to_x6[xr->srgb];
@@ -2742,6 +2761,8 @@ mo_shadow_clean(NmbTexture *t, uint64_t lo, uint64_t hi)
    struct mm_gpu *gpu = t->device->gpu;
    if (!xr->shadow_buf || lo >= hi || mm_shadow_mutation == 2 || !gpu->sync_by_caller || !gpu->ops->sync)
       return;
+   if (xr->plain)
+      t = xr->shadow;
    const struct mm_range r = {.gpu = t->base + lo * t->row_pitch, .size = (hi - lo) * t->row_pitch, .written = true};
    gpu->ops->sync(gpu->impl, &r, 1);
    xr->stats.shadow_cleaned += r.size;
@@ -2769,6 +2790,7 @@ mo_xr_load(NmbTexture *t)
    }
    const double t0 = mo_now();
    const uint64_t w = t->desc.width, h = t->desc.height, row = w * xr->bpp, arow = xr->alpha_cpu ? w : 0;
+   const NmbTexture *shadow = xr->plain ? xr->shadow : t;
    pthread_mutex_lock(&xr->lock);
    mo_xr_sync(t->device, xr, h);
    unsigned rows = 0;
@@ -2781,7 +2803,7 @@ mo_xr_load(NmbTexture *t)
       memcpy(m, src, row); /* converted from the copy: one consistent row, whatever another process does meanwhile */
       if (arow)
          memcpy(ma, asrc, arow);
-      mo_xr_row_to_half(xr, m, ma, (uint16_t *)(mo_texture_cpu(t) + y * t->row_pitch), w);
+      mo_xr_row_to_half(xr, m, ma, (uint16_t *)(mo_texture_cpu(shadow) + y * shadow->row_pitch), w);
       rows++;
       lo = y < lo ? y : lo;
       hi = y + 1;
@@ -2798,9 +2820,12 @@ mo_xr_load(NmbTexture *t)
               (unsigned long long)w, (unsigned long long)h, (unsigned long long)t->desc.format, rows);
 }
 
-/* After a pass that wrote it: the shadow into the buffer (and the mirror), where other processes read it. */
+/* After a pass that wrote it: the shadow into the buffer (and the mirror), where other processes read it. loaded: the
+ * pass began from the buffer's rows, and a plain texture stores the bytes it changed alone: CoreImage writes a plane
+ * through an R8Uint and an R32Uint texture at once, each with a shadow of its own. shortcut: what one writes the other
+ * does not read within the pass; one shadow for a plane's textures if a client ever does that. */
 static void
-mo_xr_store(NmbTexture *t)
+mo_xr_store(NmbTexture *t, bool loaded)
 {
    struct mo_xr *xr = t->xr;
    if (xr->is_ycc) {
@@ -2809,10 +2834,21 @@ mo_xr_store(NmbTexture *t)
    }
    const double t0 = mo_now();
    const uint64_t w = t->desc.width, h = t->desc.height, row = w * xr->bpp, arow = xr->alpha_cpu ? w : 0;
+   const NmbTexture *shadow = xr->plain ? xr->shadow : t;
    pthread_mutex_lock(&xr->lock);
    for (uint64_t y = 0; y < h; y++) {
       uint8_t *m = xr->mirror + y * (row + arow), *ma = arow ? m + row : NULL;
-      mo_xr_row_from_half(xr, (const uint16_t *)(mo_texture_cpu(t) + y * t->row_pitch), m, ma, w);
+      if (xr->plain && loaded) {
+         const uint8_t *from = mo_texture_cpu(shadow) + y * shadow->row_pitch;
+         uint8_t *to = xr->cpu + y * xr->pitch;
+         if (!memcmp(m, from, row))
+            continue;
+         for (uint64_t x = 0; x < row; x++)
+            if (from[x] != m[x])
+               to[x] = m[x] = from[x];
+         continue;
+      }
+      mo_xr_row_from_half(xr, (const uint16_t *)(mo_texture_cpu(shadow) + y * shadow->row_pitch), m, ma, w);
       memcpy(xr->cpu + y * xr->pitch, m, row);
       if (arow)
          memcpy(xr->alpha_cpu + y * xr->alpha_pitch, ma, arow);
@@ -2844,7 +2880,7 @@ mo_xr_pass(const struct mmd_pass *rec, const NmbQueue *q, bool after)
       if (!after && rec->xr[i].load)
          mo_xr_load(rec->xr[i].t);
       if (after && rec->xr[i].store)
-         mo_xr_store(rec->xr[i].t);
+         mo_xr_store(rec->xr[i].t, rec->xr[i].load);
       else if (after && rec->xr[i].discard) {
          pthread_mutex_lock(&xr->lock);
          xr->mirror_valid = false;
@@ -2897,6 +2933,8 @@ mo_xr_free(struct mo_xr *xr)
    if (!xr)
       return;
    pthread_mutex_destroy(&xr->lock);
+   if (xr->plain)
+      mmd_texture_release(xr->shadow);
    if (xr->shadow_buf)
       mmd_buffer_release(xr->shadow_buf);
    if (xr->shadow_mem)
@@ -2977,6 +3015,60 @@ mo_texture_new_xr(NmbBuffer *b, const struct NmbTextureDescriptor *desc, uint64_
    t->xr = xr;
    t->stale = 0; /* the shadow is converted in full before a pass reads it */
    t->desc.format = desc->format;
+   return t;
+}
+
+/* A plane of a surface whose rows (or first byte) are not at the 64 bytes the GPU needs: a video decoder's '420f' of 2212
+ * pixels has rows of 2416. The GPU reads and writes a shadow of the same texels at rows it takes, copied at the passes'
+ * boundaries as an XR texture's are converted; the processors' accesses and blits stay on the surface. */
+static NmbTexture *
+mo_texture_new_rows(NmbBuffer *b, const struct NmbTextureDescriptor *desc, uint64_t offset, uint64_t bytes_per_row)
+{
+   const uint32_t bpp = mo_bytes_per_pixel(desc->format);
+   struct NmbTextureDescriptor held = *desc;
+   held.options &= ~0xf0ull; /* the shadow is the driver's memory */
+   if (!mo_texture_desc_ok(&held, false))
+      return NULL;
+   if (!bpp || desc->type != 2 || desc->levels > 1 || !b->bo.cpu || bytes_per_row < desc->width * bpp ||
+       bytes_per_row * desc->height > b->length || offset > b->length - bytes_per_row * desc->height) {
+      MMD_REFUSE("mali-metal: not supported: a %llux%llu texture of format %llu, type %llu and %llu levels over a surface "
+                 "at %llu, %llu bytes a row", (unsigned long long)desc->width, (unsigned long long)desc->height,
+                 (unsigned long long)desc->format, (unsigned long long)desc->type, (unsigned long long)desc->levels,
+                 (unsigned long long)offset, (unsigned long long)bytes_per_row);
+      return NULL;
+   }
+   NmbTexture *t = calloc(1, sizeof(*t));
+   struct mo_xr *xr = calloc(1, sizeof(*xr));
+   if (!t || !xr || !(xr->mirror = malloc(desc->width * bpp * desc->height))) {
+      MMD_REFUSE("mali-metal: out of memory");
+      free(xr);
+      free(t);
+      return NULL;
+   }
+   pthread_mutex_init(&xr->lock, NULL);
+   xr->plain = true;
+   xr->buffer = b;
+   xr->cpu = (uint8_t *)b->bo.cpu + offset;
+   xr->gpu = b->bo.gpu + offset;
+   xr->pitch = bytes_per_row;
+   xr->bpp = bpp;
+   xr->shadow = mo_shadow_new(b->device, &held, xr);
+   if (!xr->shadow || !(t->image = mm_image_new_dim(b->device->dev, desc->format, false, (uint32_t)desc->width,
+                                                    (uint32_t)desc->height, 1, xr->shadow->base,
+                                                    (uint32_t)xr->shadow->row_pitch))) {
+      mm_set_call("texture_new_iosurface");
+      mo_xr_free(xr);
+      free(t);
+      return NULL;
+   }
+   t->device = b->device;
+   t->on = b;
+   t->base = xr->gpu;
+   t->row_pitch = bytes_per_row;
+   t->refs = 1;
+   t->desc = xr->shadow->desc;
+   t->desc.options = desc->options;
+   t->xr = xr;
    return t;
 }
 
@@ -3450,9 +3542,16 @@ mm_objects_texture_xr(struct NmbTexture *t, void **shadow, uint64_t *shadow_gpu,
 {
    if (!t || !t->xr)
       return false;
-   *shadow = mo_texture_cpu(t);
-   *shadow_gpu = t->base;
-   *shadow_pitch = t->row_pitch;
+   if (t->xr->plain) {
+      const NmbTexture *held = t->xr->shadow;
+      *shadow = mo_texture_cpu(held);
+      *shadow_gpu = held->base;
+      *shadow_pitch = held->row_pitch;
+   } else {
+      *shadow = mo_texture_cpu(t);
+      *shadow_gpu = t->base;
+      *shadow_pitch = t->row_pitch;
+   }
    pthread_mutex_lock(&t->xr->lock);
    *stats = t->xr->stats;
    pthread_mutex_unlock(&t->xr->lock);
@@ -3555,6 +3654,8 @@ mmd_texture_new_iosurface(NmbBuffer *b, const struct NmbTextureDescriptor *desc,
    }
    if ((desc->format == 554 || desc->format == 555) && sp->pixel_format == 0x42475241 /* 'BGRA' */)
       return mo_texture_new_bgra(b, desc, sp);
+   if ((sp->bytes_per_row | (b->bo.gpu + sp->offset)) % MO_LINEAR_ALIGN && !mo_xr_bytes_per_pixel(desc->format))
+      return mo_texture_new_rows(b, desc, sp->offset, sp->bytes_per_row);
    return mmd_texture_new_on_buffer(b, desc, sp->offset, sp->bytes_per_row, true);
 }
 
@@ -3808,6 +3909,12 @@ mo_texture_region(const char *call, const NmbTexture *t, const uint64_t region[6
    }
    if (!mo_block_region(call, t->desc.format, x, y, w, h, lw, lh))
       return false;
+   const NmbTexture *root = mo_xr_root((NmbTexture *)t);
+   if (root && root->xr->plain) { /* the surface's rows, not the shadow's the image has */
+      *offset = 0;
+      *row_pitch = (uint32_t)root->row_pitch;
+      return true;
+   }
    if (t->of || t->desc.levels > 1 || mo_layered(t->desc.type))
       return true;
    *offset = 0; /* one level over a buffer or an IOSurface: the row pitch it was made with */
@@ -7601,6 +7708,12 @@ mo_texture_level(const NmbTexture *t, uint64_t level, uint32_t *w, uint32_t *h, 
    if (!t || level >= t->desc.levels || !t->image)
       return false;
    mm_image_level(t->image, (unsigned)level, w, h, offset, pitch);
+   const NmbTexture *root = mo_xr_root((NmbTexture *)t);
+   if (root && root->xr->plain) { /* the surface's rows, not the shadow's the image has */
+      *offset = 0;
+      *pitch = (uint32_t)root->row_pitch;
+      return true;
+   }
    if (!t->of && t->desc.levels == 1 && !mo_layered(t->desc.type)) {
       *offset = 0;
       *pitch = (uint32_t)t->row_pitch;
@@ -7623,7 +7736,7 @@ mo_blit_region(const char *call, const NmbTexture *t, uint64_t slice, uint64_t l
    uint32_t lw = 0, lh = 0, ld = 1, pitch;
    uint64_t off, zs;
    uint32_t bw, bh;
-   const NmbTexture *root = mo_xr_root((NmbTexture *)t);
+   const NmbTexture *root = mo_xr_held((NmbTexture *)t);
    if (root && !(root->xr->bgra && !strcmp(call, "blit_copy_texture"))) {
       /* its shadow is filled and drained at pass boundaries only (N11); a blit on the CPU would see neither. A copy
        * with one over a BGRA surface is a pass (mo_gpu_blit_op). */
@@ -7712,7 +7825,7 @@ mmd_blit_copy_texture(NmbEncoder *e, NmbTexture *source, uint64_t source_slice, 
                 (unsigned long long)source->desc.format, (unsigned long long)destination->desc.format);
       return false;
    }
-   if ((mo_xr_root(source) || mo_xr_root(destination)) && source->desc.format != destination->desc.format) {
+   if ((mo_xr_held(source) || mo_xr_held(destination)) && source->desc.format != destination->desc.format) {
       MO_REFUSE(call, "mali-metal: not supported: a copy between formats %llu and %llu, one extended-range over a "
                 "surface", (unsigned long long)source->desc.format, (unsigned long long)destination->desc.format);
       return false;
@@ -8344,6 +8457,8 @@ mo_gpu_blit_op(NmbCommandBuffer *cb, const struct mmd_blit_op *op, unsigned *pas
    *passes = 0;
    if (op->kind == MMD_BLIT_COPY_TEXTURE) {
       NmbTexture *st = op->st, *dt = op->dt;
+      if (mo_xr_root(st) != mo_xr_held(st) || mo_xr_root(dt) != mo_xr_held(dt))
+         return false; /* a plain one's copy is the processors', on the surface */
       /* both sides RGBA16Float in memory (a BGR10_XR texture over a BGRA surface is, with passes of its own around): exact */
       const bool xr = st && dt && (mo_xr_root(st) || mo_xr_root(dt));
       if (!st || !dt || st->desc.format != dt->desc.format || (!xr && !mo_gpu_blit_format(dt->desc.format, true)) ||
@@ -8399,7 +8514,7 @@ mo_blits_to_gpu(NmbCommandBuffer *cb, unsigned first)
       }
       if (gpu)
          continue;
-      if (op.kind == MMD_BLIT_COPY_TEXTURE && (mo_xr_root(op.st) || mo_xr_root(op.dt))) {
+      if (op.kind == MMD_BLIT_COPY_TEXTURE && (mo_xr_held(op.st) || mo_xr_held(op.dt))) {
          ok = false;
          continue;
       }

@@ -36,7 +36,7 @@ runs(uint64_t seq, bool fragment)
 }
 
 static bool
-start(bool pair)
+start(unsigned pair)
 {
 	struct mali_job *j;
 	bool second, any = false;
@@ -47,7 +47,7 @@ start(bool pair)
 		mq_take(&q, j, pair, 1);
 		q.running++;
 		assert(q.running <= 2 && j->seq == last_begun + 1 && j->chain == j->seq * 64);
-		assert(!j->keep_start || (last_kept && j->paired && j->fragment));
+		assert(!j->keep_start || (last_kept && j->with != 0));  /* never across two requests */
 		assert(!last_kept || j->keep_start);    /* caches left dirty are for the very next job */
 		last_begun = j->seq;
 		last_kept = j->keep_end;
@@ -76,7 +76,7 @@ main(void)
 
 	srand(27);
 	for (long turn = 0; turn < 6000000; turn++) {
-		const bool pair = rand() % 2;
+		const unsigned pair = (unsigned)rand() % 4;     /* (3: a wrong value, as 2) */
 		unsigned wake = 0;
 
 		switch (rand() % 8) {
@@ -89,13 +89,13 @@ main(void)
 				heap ^= 1;
 				if (compute) {
 					heap_of[q.queued_seq + 1] = 2;
-					mq_put(&q, (q.queued_seq + 1) * 64, false, false, false, 1);
+					mq_put(&q, (q.queued_seq + 1) * 64, false, (unsigned)rand() % 2, false, 1);
 				}
 				heap_of[q.queued_seq + 1] = heap_of[q.queued_seq + 2] = (uint8_t)heap;
 				early_of[q.queued_seq + 1] = early;
-				mq_put(&q, (q.queued_seq + 1) * 64, false, false, early, 1);
+				mq_put(&q, (q.queued_seq + 1) * 64, false, compute || rand() % 2, early, 1);
 				start(pair);
-				mq_put(&q, (q.queued_seq + 1) * 64, true, true, false, 1);
+				mq_put(&q, (q.queued_seq + 1) * 64, true, 2, false, 1);
 				start(pair);
 			}
 			break;

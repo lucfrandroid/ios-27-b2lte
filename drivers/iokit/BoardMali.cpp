@@ -90,7 +90,7 @@ void hakios_mali_unmap(uint64_t gpu, uint64_t size);
 void hakios_mali_tag(uint64_t address, uint32_t kind, uint32_t width, uint32_t height, uint32_t row_bytes,
     uint32_t format, uint32_t offset);
 uint32_t hakios_mali_submit(uint64_t chain, bool fragment);
-uint64_t hakios_mali_enqueue(uint64_t chain, bool fragment, bool paired, bool early);
+uint64_t hakios_mali_enqueue(uint64_t chain, bool fragment, unsigned with, bool early);
 void hakios_mali_room(uint32_t count);
 bool hakios_mali_map_display(uint64_t gpu, uint64_t phys, uint64_t size);
 void hakios_mali_unmap_fixed(uint64_t gpu, uint64_t size);
@@ -1625,9 +1625,7 @@ HakiosMaliUserClient::externalMethod(uint32_t selector, IOExternalMethodArgument
 			if (chains[i].jc != 0) {
 				const bool fragment = chains[i].requirements & PANFROST_JD_REQ_FS;
 
-				/* shortcut: a compute chain before a pass without draws counts as its vertex chain; the driver has to say
-				 * which chains are one pass's before mali_pair is on by default */
-				seq = hakios_mali_enqueue(chains[i].jc, fragment, fragment && vertex,
+				seq = hakios_mali_enqueue(chains[i].jc, fragment, fragment && vertex ? 2 : vertex || drew,
 				    !fragment && drew && (chains[i].flags & MALI_CHAIN_EARLY));
 				vertex = !fragment;
 				drew = fragment;

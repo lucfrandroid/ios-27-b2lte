@@ -1899,11 +1899,12 @@ static uint32_t s10_g3d_khz, s10_g3d_changes;   /* what s10_thermal last asked f
 /*
  * kern.hakios.mali_pair (boot-arg mali_pair), 0 by default: 1, a vertex and tiler chain whose pass's fragment chain comes
  * next in the queue leaves the GPU's caches as they are at its end, and that fragment chain at its start: both are the
- * GPU's own, nothing else reads between them (Arm's kbase: BASE_JD_REQ_SKIP_CACHE_END, _START).
+ * GPU's own, nothing else reads between them (Arm's kbase: BASE_JD_REQ_SKIP_CACHE_END, _START). 2, so do all the chains
+ * of one request, a frame's passes: flushed before the first and after the last only.
  */
 static uint32_t mali_pair;
 SYSCTL_UINT(_kern_hakios, OID_AUTO, mali_pair, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &mali_pair, 0,
-    "1: no cache flush between a pass's vertex and fragment chains");
+    "no cache flush between: 1, a pass's vertex and fragment chains; 2, all the chains of a request");
 
 /* A job that did not finish: described, and the GPU reset, so that the next one finds it working. Its status (0xff: no
  * answer). With mali_lock held and no other job on the GPU. */
@@ -2565,7 +2566,7 @@ direct_start(void)
 		if (second && rd(mali, js + JS_COMMAND_NEXT) != 0) {
 			break;                  /* (the registers still hold the running one: at its end) */
 		}
-		mq_take(&mq, j, mali_pair != 0, mach_absolute_time());
+		mq_take(&mq, j, mali_pair, mach_absolute_time());
 		mq.running++;
 		config = mali_begins(j, alone);
 		if (alone) {
@@ -2915,7 +2916,7 @@ mali_worker(__unused void *parameter, __unused wait_result_t result)
 		}
 		next = mq_next(&mq, false, &second);    /* (the head: nothing is on the GPU) */
 		mq.worker_has = true;
-		mq_take(&mq, next, mali_pair != 0, mach_absolute_time());
+		mq_take(&mq, next, mali_pair, mach_absolute_time());
 		job = *next;
 		config = mali_begins(&job, true);
 		q_unlock();
@@ -3022,10 +3023,11 @@ hakios_mali_room(uint32_t count)
 	q_unlock();
 }
 
-/* A job chain into the queue: its number. PAIRED: a fragment chain, the vertex chain of whose pass went in just before.
+/* A job chain into the queue: its number. WITH: the chain that went in just before is of the same request (1), and its own
+ * pass's vertex chain (2).
  * EARLY: a vertex chain that may run beside the fragment chain that went in just before (hakios.mali_queue.h). */
 uint64_t
-hakios_mali_enqueue(uint64_t chain, bool fragment, bool paired, bool early)
+hakios_mali_enqueue(uint64_t chain, bool fragment, unsigned with, bool early)
 {
 	uint64_t seq;
 	unsigned wake;
@@ -3036,7 +3038,7 @@ hakios_mali_enqueue(uint64_t chain, bool fragment, bool paired, bool early)
 		mq.room_wanted = true;
 		(void)q_sleep((event_t)&mq.head, 0);
 	}
-	seq = mq_put(&mq, chain, fragment, paired, early, mach_absolute_time());
+	seq = mq_put(&mq, chain, fragment, with, early, mach_absolute_time());
 	mali_diag_queued = seq;   /* B1L-0126 */
 	wake = direct() ? direct_start() : MQ_WORKER;
 	q_unlock();

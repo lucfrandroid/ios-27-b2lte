@@ -22,7 +22,8 @@
 
 struct mali_job {
 	uint64_t chain, seq, queued, began;
-	bool fragment, paired;          /* paired: the vertex chain before it is its own pass's, given with it */
+	bool fragment;
+	uint8_t with;                   /* the one before it was given in the same request: 1; and is its own pass's vertex chain: 2 */
 	bool early;                     /* a vertex chain that may run beside the fragment chain right before it */
 	enum { MJ_WAITS, MJ_ON, MJ_ENDED } state;
 	bool keep_start, keep_end;      /* the caches left as they are at its start, at its end (mali_pair) */
@@ -43,11 +44,11 @@ struct mali_jobs {
 enum { MQ_WAITERS = 1, MQ_ROOM = 2, MQ_PAUSER = 4, MQ_WORKER = 8 };
 
 static inline uint64_t
-mq_put(struct mali_jobs *q, uint64_t chain, bool fragment, bool paired, bool early, uint64_t now)
+mq_put(struct mali_jobs *q, uint64_t chain, bool fragment, unsigned with, bool early, uint64_t now)
 {
 	struct mali_job *j = &q->job[(q->head + q->count) % MALI_QUEUE];
 
-	*j = (struct mali_job) { .chain = chain, .seq = ++q->queued_seq, .queued = now, .fragment = fragment, .paired = paired,
+	*j = (struct mali_job) { .chain = chain, .seq = ++q->queued_seq, .queued = now, .fragment = fragment, .with = (uint8_t)with,
 		.early = early };
 	q->count++;
 	return j->seq;
@@ -84,9 +85,11 @@ mq_next(struct mali_jobs *q, bool both, bool *second)
 	return NULL;
 }
 
-/* The job mq_next gave, handed to the GPU. */
+/* The job mq_next gave, handed to the GPU. PAIR (mali_pair): 1, the caches are kept from a pass's vertex chain to its
+ * fragment chain; 2, from each chain of a request to the next: only the processors need the flush (Arm's kbase:
+ * BASE_JD_REQ_SKIP_CACHE_START, _END), and they wait for a request's last chain, never for one inside it. */
 static inline void
-mq_take(struct mali_jobs *q, struct mali_job *j, bool pair, uint64_t now)
+mq_take(struct mali_jobs *q, struct mali_job *j, unsigned pair, uint64_t now)
 {
 	const struct mali_job *after = &q->job[(j - q->job + 1) % MALI_QUEUE];
 	const bool last = j->seq == q->queued_seq;
@@ -94,7 +97,7 @@ mq_take(struct mali_jobs *q, struct mali_job *j, bool pair, uint64_t now)
 	j->state = MJ_ON;
 	j->began = now;
 	j->keep_start = q->kept;
-	j->keep_end = q->kept = pair && !j->fragment && !last && after->paired;
+	j->keep_end = q->kept = !last && after->with != 0 && after->with + pair >= 3;
 }
 
 /* Whether the interrupt's side may start jobs. */

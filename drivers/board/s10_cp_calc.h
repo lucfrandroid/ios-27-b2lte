@@ -82,9 +82,23 @@ struct cp_map {
 	} part[10];
 };
 
-/* The memory map in the firmware. Tags and the version are text stored as big-endian words. False: not one. */
+/*
+ * Where in the modem's memory a section goes: as far from its start as its address is from BOOT's. Not over what S-Boot
+ * left there (the table and BOOT, as in the partition), and all of it within `room`.
+ */
 static inline bool
-cp_map_read(const uint8_t *bytes, uint32_t window, struct cp_map *map)
+cp_load_offset(const struct cp_toc_entry *e, const struct cp_toc_entry *boot, uint32_t room, uint32_t *at)
+{
+	if (e->size == 0 || e->load < boot->load) {
+		return false;
+	}
+	*at = e->load - boot->load;
+	return *at >= (uint64_t)boot->offset + boot->size && *at <= room && e->size <= room - *at;
+}
+
+/* The memory map in the firmware, whose parts may be outside the window. Tags are text stored as big-endian words. */
+static inline bool
+cp_map_read(const uint8_t *bytes, struct cp_map *map)
 {
 	memset(map, 0, sizeof(*map));
 	memcpy(map, bytes, 16);
@@ -102,9 +116,6 @@ cp_map_read(const uint8_t *bytes, uint32_t window, struct cp_map *map)
 		}
 		map->part[i].at = word[1];
 		map->part[i].size = word[2];
-		if (word[1] > window || word[2] > window - word[1]) {
-			return false;
-		}
 	}
 	return true;
 }

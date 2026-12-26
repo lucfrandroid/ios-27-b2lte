@@ -426,7 +426,7 @@ beside the code, so the file named in each heading has the full explanation.
 
 | Argument | What the source says |
 | --- | --- |
-| `s10_cp` | s10_cp=N 0 (default) nothing read; 1 a look at the modem on `sysctl kern.hakios.cp=1`, read only, in the log: its power, its mailbox, whether its memory is free, the RADIO partition's table and CRCs. The modem is not started |
+| `s10_cp` | s10_cp=N 0 (default) nothing read; 1 a look at the modem on `sysctl kern.hakios.cp=1`, read only, in the log: its power, its mailbox, whether its memory is free, the RADIO partition's table and CRCs; 2 also, on `sysctl kern.hakios.cp=2`, MAIN and VSS copied from RADIO into the modem's memory and read back by CRC (EL3 may refuse the write and restart the phone). RADIO is only read. The modem is not started |
 
 ### `bsd/dev/board/s10_bt.c`
 

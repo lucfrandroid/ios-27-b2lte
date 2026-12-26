@@ -22,6 +22,7 @@
 #include <arm/cpu_internal.h>
 #include <arm/machine_routines.h>
 #include <arm64/psci_smp.h>
+#include <arm64/samsung_log.h>
 #include <arm64/proc_reg.h>
 #include <pexpert/pexpert.h>
 #include <pexpert/arm64/board_config.h>
@@ -331,7 +332,8 @@ loader_log_line(const char *line)
 
 /*
  * ramlog=PHYS (the S10: 0xfd910000, Samsung's log_kernel, which S-Boot keeps across a reset and TWRP shows as
- * /proc/last_kmsg): the log also goes there, from 0x100800 on (S-Boot writes its own from the start), in a ring
+ * /proc/last_kmsg): the log also goes there, from 0x100800 on (S-Boot is made to write from the start,
+ * samsung_log.h), in a ring
  * of RAMLOG_ROOM followed by a 0, so that a kernel that hangs or resets before a host fetched its log still
  * leaves it. Mapped once the kernel can map.
  */
@@ -1039,12 +1041,14 @@ loader_ramlog_init(void)
 {
 	uint64_t pa = 0, daif;
 	volatile char *at;
+	volatile uint8_t *header = NULL;
+	uint32_t was = 0;
 	bool locked;
 
 	if (!PE_parse_boot_argn("ramlog", &pa, sizeof(pa)) || pa == 0) {
 		return;
 	}
-	at = (volatile char *)ml_io_map_wcomb((vm_offset_t)pa, RAMLOG_AT + RAMLOG_ROOM + 1);
+	at = (volatile char *)ml_io_map_wcomb((vm_offset_t)pa, pa == SAMSUNG_LOG_AT ? SAMSUNG_LOG_SIZE : RAMLOG_AT + RAMLOG_ROOM + 1);
 	if (at == NULL) {
 		return;
 	}
@@ -1064,6 +1068,17 @@ loader_ramlog_init(void)
 	}
 	__builtin_arm_wsr64("DAIF", daif);
 	printf("hakios: the log is also kept at %#llx (ramlog=)\n", pa);
+	if (pa == SAMSUNG_LOG_AT) {
+		header = (volatile uint8_t *)ml_io_map_wcomb(SAMSUNG_LOG_HEADER, PAGE_SIZE);
+	}
+	if (header != NULL) {
+		bool done = samsung_log_rewind((volatile uint32_t *)(header + SAMSUNG_LOG_POSITION),
+		    (volatile uint64_t *)(at + SAMSUNG_LOG_FULL_AT), &was);
+
+		__asm__ volatile ("dsb sy" ::: "memory");
+		printf("hakios: ramlog: Samsung's position was %#x%s\n", was,
+		    done ? ": back at the start, the next start leaves our log whole" : ", outside its log: left alone");
+	}
 }
 STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, loader_ramlog_init);
 

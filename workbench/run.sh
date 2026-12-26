@@ -128,6 +128,8 @@ run s10_camera_calc_test "$HERE/s10_camera_calc_test.c"
 run s10_ssp_test "$HERE/s10_ssp_test.c"
 # ... what its cores tell the power manager as they sleep (drivers/board/s10_sleep.h)
 run s10_sleep_test "$HERE/s10_sleep_test.c"
+# ... the log it keeps across a restart (arch/arm64/kernel/samsung_log.h)
+run samsung_log_test "$HERE/samsung_log_test.c"
 # ... its SD card's commands and first sector (drivers/board/s10_sd_core.h)
 run s10_sd_test "$HERE/s10_sd_test.c"
 # ... its video decoder's (drivers/board/s10_mfc_calc.h)

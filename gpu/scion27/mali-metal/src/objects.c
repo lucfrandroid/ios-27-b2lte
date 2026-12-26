@@ -15,6 +15,7 @@
 #if !defined(__APPLE__) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L /* clock_gettime */
 #endif
+#include <errno.h>
 #include <math.h>
 #include <pthread.h>
 #include <sched.h>
@@ -301,6 +302,7 @@ struct NmbQueue {
    unsigned in_complete; /* handed to the completion thread and not yet retired (their GPU work not waited for) */
    bool threads_started, threads_failed, stopping;
    pthread_t sub_thread, cmp_thread;
+   double last_gpu_end; /* the completion thread's: its last command buffer's gpu_end */
    unsigned threads_alive;
    bool self_reap; /* the last reference went on one of the queue's own threads: the last thread to leave frees it */
    /* A queue thread (by mo_role) blocked in a wait for one of this queue's command buffers, from a handler; the submit
@@ -5435,7 +5437,11 @@ mo_retire_passes(NmbCommandBuffer *cb, struct mm_gpu *gpu, bool fake, unsigned f
    if (mm_switch_pass_times() && has_seqno && waited == 0 && status == 4) {
       struct { uint64_t seq, chain, ns; } ran[1024]; /* kern.hakios.mali_ran: the last jobs, an address used again among them */
       size_t size = sizeof(ran);
-      if (sysctlbyname("kern.hakios.mali_ran", ran, &size, NULL, 0) == 0)
+      static bool said;
+      if (sysctlbyname("kern.hakios.mali_ran", ran, &size, NULL, 0) != 0) {
+         if (!__atomic_exchange_n(&said, true, __ATOMIC_RELAXED))
+            mm_log("mali-metal: pass times: none, kern.hakios.mali_ran: %s", strerror(errno));
+      } else
          for (unsigned i = first; i < end; i++) {
             int run = -1;
             for (unsigned k = 0; k < size / sizeof(ran[0]); k++)
@@ -5625,7 +5631,10 @@ mo_finish_cb(NmbCommandBuffer *cb, uint64_t status)
    if (cb->submitted_passes > 0 || cb->nr_passes > 0)
       mo_perf_tick(q->device, false, true);
    pthread_mutex_lock(&cb->lock);
-   cb->gpu_end = mo_now();
+   /* GPUStartTime is when the GPU begins it: not before the end of the queue's last one, which it may have waited behind */
+   if (cb->gpu_start && cb->gpu_start < q->last_gpu_end)
+      cb->gpu_start = q->last_gpu_end;
+   q->last_gpu_end = cb->gpu_end = mo_now();
    cb->status = status;
    pthread_cond_broadcast(&cb->done);
    pthread_mutex_unlock(&cb->lock);

@@ -1,11 +1,12 @@
 # The Galaxy S10's modem: the way to mobile data
 
-Desk work. Only `s10_cp=1` (below, step 1) is written, and it has not run on the phone. Nothing here has started the modem.
+Step 1 (`s10_cp=1`, read only) has run on the phone (boot-hw61). Step 2a (`s10_cp=2`, the firmware copied into the modem's
+memory) is written and has **not** run. Nothing here has started the modem, and no code here can.
 
 Sources: **LOS** LineageOS android_kernel_samsung_exynos9820, `drivers/misc/modem_v1`, `mcu_ipc`, `cal-if` (GPL-2.0: facts
 only, no code); **DT** the phone's own device tree; **LOG** the phone's own kernel log under Samsung's kernel; **S20** Jesvi's
 `docs/devices/x1slte/cellular/` and `tools/cellular/` (a Galaxy S20: same Samsung messages, but a modem on PCIe).
-"Assumed" marks what no source says.
+**Measured** is what step 1 said on this phone. "Assumed" marks what no source says.
 
 ## Rules at every step
 
@@ -15,46 +16,89 @@ only, no code); **DT** the phone's own device tree; **LOG** the phone's own kern
 - IMEI, IMSI, ICCID, phone numbers, addresses, operator and cell numbers are masked before they reach a log. The S20's logs
   show where they are: SIM notices (group 05), network notices (08), identity (0a 02, 0a 03).
 
-## Starting the modem can make it transmit
+## For the owner: what starting the modem would do
 
-This is the decision to take before step 2b.
+A decision to take before step 2b. Nothing starts without it.
 
-- **S20, seen on the phone:** "The CP powers RF and camps on LTE by itself after PWR_UP (stock NV behaviour)"
-  (`download-plan.md`, 13 November). Nobody had sent it a power-on command. It had its settings (NV) and had finished the start-up
-  dialogue with the processor (INIT_END).
-- **S10:** nobody has looked. The modem's cores run as soon as `AP2CP_CFG` (0x15020000) is 1. Its first message,
-  INIT_START, comes before the dialogue is finished, so a run that stops at INIT_START should be silent. **That is assumed,
-  from the order of the messages; it is not proven.**
+**It may transmit.**
+- On the Galaxy S20 the modem switched its radio on and joined LTE by itself, with no command to do so ("The CP powers RF and
+  camps on LTE by itself after PWR_UP (stock NV behaviour)", S20 `download-plan.md`, 13 November). It had its settings and had
+  finished the start-up dialogue.
+- On the S10 nobody has looked. Stopping at the modem's first message, INIT_START, before the dialogue is finished,
+  should keep it silent. That is **assumed**, from the order of the messages.
+- Taking the SIM out does not make sure of silence: a modem without one may still look for a network for emergency calls.
+- If it transmits, it is Samsung's signed firmware, as under Android. With this phone's own calibration that is its normal
+  behaviour. **Without its calibration, power and frequency are not guaranteed.** Only a shielded box excludes a transmission.
 
-So the code must stop before `AP2CP_CFG`. To go past it, one of these: the owner accepts a possible short transmission with
-the phone's own calibration, as when the phone runs Android; or the phone is in a shielded box. A missing SIM does not
-silence a modem: without one it may still camp for emergency calls.
+**What it needs from EFS.** One file, `nv_data.bin` (1 MB): the modem's settings and calibration. It also holds the
+phone's identity (IMEI). It would be read once, read-only, kept in RAM and never logged. EFS is never written. A first run that stops
+at INIT_START could be tried without the file; whether the modem then gets that far is not known.
 
-## Step 1: `s10_cp=1`, read only (written)
+**What can go wrong.**
+- The phone freezes or restarts: likely at some point, and a restart clears everything in the modem's memory.
+- The secure firmware refuses the start, or closes the modem's memory: nothing then goes further until a restart.
+- The modem does not stop when asked: the phone must be restarted, and it may be on until then.
+- The modem writes elsewhere in memory than its own: the secure firmware should prevent it (assumed). If not, a crash, and in the
+  worst case damaged data in iOS' own files.
+- Battery drain and heat while it runs: not measured.
+- Damage to the IMEI or the calibration: these are in EFS, which we do not write, and which the modem can only change through us.
 
-| Read | What it tells |
+**The choices.** (1) Do not start it: mobile data stops here. (2) Start it up to INIT_START, a few seconds, accepting that a
+short transmission is possible. (3) The same in a shielded box.
+
+## Step 1: `s10_cp=1`, read only (run on boot-hw61)
+
+`sysctl kern.hakios.cp=1`. No refusal by EL3, no restart.
+
+| Read | Measured |
 | --- | --- |
-| PMU 0x15860000 + 0x3000, 0x3004, 0x3024 | is the modem powered. 0x3014 is left out: only EL3 may read it (LOS `pmucal_cp.c`) |
-| Mailbox 0x15920000, shared words 0 to 9 | has it already said something |
-| Kernel, low memory, storage page, RAM log, screen, payload against 0xF0000000 + 0xB900000 | is its memory free |
-| RADIO's first 512 bytes, then each section | names, sizes, CRC |
-| Its memory, last | is the firmware S-Boot copied there still whole: if so, nothing of ours writes there |
+| PMU 0x15860000 + 0x3000, 0x3004, 0x3024 | 0, 0, 0xc: the modem is off. (0x3014 is left out: Samsung reads it only by a secure call) |
+| Mailbox 0x15920000, shared words 0 to 9 | all 0; no interrupt masked or pending |
+| 0xF0000000, 0xB900000 bytes | apart from the kernel, the drivers' low memory, the storage page, the RAM log, the screen and the loader's payload |
+| RADIO | 52428800 bytes, 6 entries, the table below |
+| Its memory | readable. RADIO's table and BOOT at its start, as in the partition. MAIN and VSS not whole |
 
-By the addresses we know, its memory is free: the loader for the S10 takes its payload at 0x8E000000 (`firmware.sh`) and not at
-the loader's default, which is 0xF0000000. **A loader built without `firmware.sh`'s flags would overwrite the modem's
-memory.** The RAM log starts at 0xFD910000, after the modem's log (0xFB900000 + 0x2000000).
+| Section | In RADIO | Bytes | Its address | Its place in the memory | CRC |
+| --- | --- | --- | --- | --- | --- |
+| TOC | 0 | 0x410 | 0x40008000 | 0x8000 | has none |
+| BOOT | 0x420 | 0x1ff0 | 0x40000000 | 0 | good |
+| MAIN | 0x2420 | 0x262d250 | 0x40010000 | 0x10000 | good |
+| VSS | 0x262f680 | 0x5dfbc0 | 0x47800000 | 0x7800000 | good |
+| NV | not there (EFS) | 0x100000 | 0x45600000 | 0x5600000 | has none |
+| OFFSET | 0x7aa00 | 0x85600 | 0 | not loaded | has none |
 
-## Step 2a: `s10_cp=2`, load and check, no start (not written)
+"Its place" is the address less BOOT's, as Samsung's `cbd` does it. VSS agrees: Samsung's kernel printed 0x7800000 for it (LOG).
 
-1. Refuse unless step 1's checks pass in the same boot: modem off, table good, every CRC good.
-2. Copy BOOT, MAIN and VSS to 0xF0000000 + (their address - BOOT's address), as Samsung's `cbd` does; read back, CRC.
-3. SMC 0x82001011 (0): the crypto block's clock on. SMC 0x82000700 (mode 0 | 0xF0000000, BOOT's size, MAIN's size); while it
-   answers 0x100, SMC 0x82000700 (8, 0, 0), 4096 times at most. SMC 0x82001011 (1).
-4. Log the answer. Stop. `AP2CP_CFG` and the PMU are not written.
+What that does not say:
+- **Why MAIN and VSS are not whole.** The likely reason is that S-Boot copies only the start of RADIO (assumed). That something of
+  ours wrote there is unlikely: the UEFI firmware images in use reserve all of 0xF0000000 + 0xB900000 (checked in the built
+  `SILICIUM_UEFI-hakios*.fd`), so neither UEFI nor the loader is given memory there.
+- **The memory map** in BOOT, which Samsung's kernel found good, was refused by step 1's reader. The reader was too strict: it
+  wanted every part inside the window, and one (ZMC) may well be outside. Changed; to be seen at the next `kern.hakios.cp=1`.
+- **Whether the memory can be written.** Reading is not writing: step 2a says it.
 
-Known doubts: whether the hypervisor lets these calls through; whether EL3 then closes the memory to us (the log must be
-out before the call, and nothing of the kernel may read there afterwards); whether a second call in one boot needs the
-"again" mode (2) first, as Samsung does after a crash.
+**A loader built without `firmware.sh`'s flags puts its payload at 0xF0000000, in the modem's memory.**
+
+## Step 2a: `s10_cp=2`, the firmware in place (written, not run)
+
+`sysctl kern.hakios.cp=2`, on demand and never at the start:
+
+1. It repeats step 1's checks and refuses unless the modem is off, its memory is apart from ours, and MAIN and VSS have
+   their CRC in RADIO.
+2. It refuses if the two destinations change within 2 s (something would be using them), then writes one word in each and reads it back.
+3. It copies MAIN and VSS to their places and checks the CRC of what is there.
+
+It leaves BOOT and the table where S-Boot put them: the places do not meet. NV is not filled in. A restart undoes all of it.
+
+Can that memory be written safely? As far as can be told from here, yes. Samsung's own kernel lets `cbd` write it from the
+same privilege level before the secure call, the modem is off, and it is reserved in UEFI. What is left is that EL3 may refuse a
+write until asked (mode 2 of SMC 0x82000700, which Samsung uses before a second load). Then the phone restarts, or the word does
+not stay and the step refuses. Neither touches the storage.
+
+Kept for later, because they belong with the secure call: BOOT to 0 and the table to 0x8000 (**assumed**: from its address), NV to
+0x5600000, then SMC 0x82001011 (0), SMC 0x82000700 (0 | 0xF0000000, BOOT's size, MAIN's size), while it answers 0x100
+SMC 0x82000700 (8, 0, 0), 4096 times at most, and SMC 0x82001011 (1). That call does not start the modem, by Samsung's driver.
+Doubts: whether the hypervisor lets it through, and whether EL3 then closes the memory to us.
 
 ## Step 2b: the start (not written; needs the decision above)
 
@@ -93,8 +137,6 @@ notice. SIM, registration and data in a daemon on `/dev/hakios-cp`, which can be
 
 ## Open questions
 
-- Does S-Boot leave the whole firmware in the modem's memory? Samsung's kernel found its table there (LOG: boot offset 0x420,
-  memory map good). Step 1 says it.
 - Does the modem keep the phone from sleeping, and what does it draw? It asks for memory and bus speeds through words 5 to 7;
   HakiOS does not answer them.
 - A crash of the modem: Samsung restarts it from step 2a. The interrupt that announces one is not found yet (SPI 0x177 in

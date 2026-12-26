@@ -263,7 +263,7 @@ if command -v "$CLANG" > /dev/null; then
 		CLANG_SANITIZE=(-O1 '-fsanitize=address,undefined' -fno-omit-frame-pointer -fno-sanitize-recover=undefined)
 	fi
 	echo "== camera_device_test (host, clang${CLANG_SANITIZE[0]:+, sanitizers})"
-	if "$CLANG" -std=gnu11 -fblocks -Wall -Wextra -Werror -O2 -pthread "${CLANG_SANITIZE[@]}" -I"$DARWIN_STUBS" \
+	if "$CLANG" -std=gnu11 -fblocks -Wall -Wextra -Werror -O2 -pthread -DHAKIOS_IOS27 "${CLANG_SANITIZE[@]}" -I"$DARWIN_STUBS" \
 		"$HERE/camera_device_test.c" -o "$WORK/camera_device_test" -lm; then
 		TMPDIR=$WORK scenarios "" "$WORK/camera_device_test"
 	else

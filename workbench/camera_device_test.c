@@ -715,6 +715,7 @@ test_open(const char *path, int flags, ...)
 }
 
 static uint32_t kernel_gain = 32;      /* the frames' */
+static bool kernel_dark_top;           /* their first eighth black */
 
 static ssize_t
 test_read(int fd, void *buffer, size_t bytes)
@@ -750,6 +751,9 @@ test_read(int fd, void *buffer, size_t bytes)
 		size_t data = bytes - sizeof(f) < (size_t)STRIDE * HEIGHT ? bytes - sizeof(f) : (size_t)STRIDE * HEIGHT;
 
 		memset((uint8_t *)buffer + sizeof(f), 0x50, data);
+		if (kernel_dark_top && data > STRIDE * HEIGHT / 8) {
+			memset((uint8_t *)buffer + sizeof(f), 0, STRIDE * HEIGHT / 8);
+		}
 		n += data;
 	}
 	return (ssize_t)n;
@@ -901,6 +905,7 @@ static long live_at[2];                 /* CF objects there are at the 10th pict
 static bool slow_graph;                 /* a graph that keeps every picture, in kept[] */
 static CVPixelBufferRef kept[64];
 static unsigned kept_n;
+static uint8_t top_left;                /* the last picture's first pixel */
 
 static void
 picture_given(void *block, CVPixelBufferRef pb, CMTime t)
@@ -909,6 +914,7 @@ picture_given(void *block, CVPixelBufferRef pb, CMTime t)
 	(void)t;
 	CHECK(pb != NULL && pb->width == WIDTH / 2 && pb->height == HEIGHT / 2, "a picture of the pool's size");
 	pictures++;
+	top_left = *(const uint8_t *)CVPixelBufferGetBaseAddressOfPlane(pb, 0);
 	if (slow_graph && kept_n < sizeof(kept) / sizeof(kept[0])) {
 		kept[kept_n++] = (CVPixelBufferRef)CFRetain(pb);
 	}
@@ -1243,6 +1249,72 @@ scenario_stills_in_the_dark(void)
 	CHECK(__atomic_load_n(&outstanding, __ATOMIC_RELAXED) == 0, "%ld allocations not given back", outstanding);
 }
 
+#ifdef HAKIOS_IOS27
+/*
+ * The photograph shows what the preview does. Its size by iOS 27's rule (_mscsn_calculateScalerCropAndOutputDimensions):
+ * the format's StillImage size, or the plist's crop where that fits in it, else that crop's shape inside it. Then the
+ * encoder cuts 1/zoom of the middle, in the app's shape; the preview is 1/zoom of the whole sensor in that shape. And the
+ * picture given to iOS is the whole sensor at 2x too: zoomed here as well, it would be 4x.
+ */
+static void
+scenario_photograph_shape(void)
+{
+	static const int crops[2][3][2] = { { { 0, 0 }, { 4224, 2376 }, { 4032, 3024 } }, { { 0, 0 }, { 4032, 2268 }, { 4032, 3024 } } };
+	static const double shapes[3] = { 4 / 3.0, 16 / 9.0, 1 };
+	CVPixelBufferPoolRef pool = pool_make(WIDTH / 2, HEIGHT / 2, PF_420F);
+	CFDictionaryRef config = CFDictionaryCreate(NULL, (const void *[]){ CFSTR("BufferPool") }, (const void *[]){ pool }, 1, NULL, NULL);
+	CFDictionaryRef handler = CFDictionaryCreate(NULL, (const void *[]){ CFSTR("PixelBufferHandler") },
+	    (const void *[]){ &handler_block }, 1, NULL, NULL);
+	struct isp isp;
+
+	isp_init(&isp);
+	for (int c = 0; c < 2; c++) {
+		const struct fmt *f = &cameras[c].formats[1];
+
+		for (int i = 0; i < 3; i++) {
+			int cw = crops[c][i][0], ch = crops[c][i][1], w = f->crop_width, h = f->crop_height;
+			double want = i == 1 ? 16 / 9.0 : 4 / 3.0;
+
+			if (cw != 0 && cw <= w && ch <= h) {
+				w = cw, h = ch;
+			} else if (cw != 0) {
+				h = (int)(w / ((double)cw / ch) + 0.5);
+			}
+			CHECK(fabs((double)w / h - want) < 0.001, "camera %d, plist crop %d: a photograph of %dx%d", c, i, w, h);
+		}
+		for (int i = 0; i < 6; i++) {
+			struct hakios_camera_frame raw = { .width = 4032, .height = 3024 };
+			double zoom = i < 3 ? 1 : 2, shape = shapes[i % 3];
+			uint32_t x, y, cw, ch;
+
+			crop(&isp, &raw, (uint32_t)f->crop_width, (uint32_t)f->crop_height, &x, &y, &cw, &ch);
+			double w = fmin(cw, ch * shape) / zoom, h = fmin(ch, cw / shape) / zoom;
+			isp.zoom = (float)zoom;
+			crop(&isp, &raw, 1654, 1240, &x, &y, &cw, &ch);
+			isp.zoom = 1;
+			CHECK(fabs(w / fmin(cw, ch * shape) - 1) < 0.002 && fabs(h / fmin(ch, cw / shape) - 1) < 0.002 &&
+			    fabs(w / h / shape - 1) < 0.002, "camera %d, shape %.2f at %.0fx: %.0fx%.0f cells", c, shape, zoom, w, h);
+		}
+	}
+	kernel_dark_top = true;
+	device_make();
+	set_one(stream_back, "VideoOutputConfigurations", "StillImage", config);
+	set_one(stream_back, "VideoOutputHandlers", "StillImage", handler);
+	set_one(stream_back, "VideoOutputsEnabled", "StillImage", kCFBooleanTrue);
+	stream_of(stream_back)->zoom = stream_of(stream_back)->zoom_asked = 2;
+	CHECK(stream_start(stream_back) == 0, "the stream starts");
+	CHECK(stream_set_property(stream_back, CFSTR("StillImageCaptureNow"), kCFBooleanTrue) == 0, "a photograph asked for");
+	want_pictures = 1;
+	CHECK(wait_for(photograph_given, 20000), "the photograph is given");
+	CHECK(pictures == 1 && top_left < 20, "at 2x the photograph given to iOS is the whole sensor: its first pixel %u", top_left);
+	CHECK(stream_stop(stream_back) == 0, "the stream stops");
+	CFRelease(handler);
+	CFRelease(config);
+	CFRelease(pool);
+	device_end();
+}
+#endif
+
 /* frames of stripes, the plainer the nearer the lens is to `sharp'; the frames until the lens rests on it, 0 if never */
 static unsigned
 focus_on(struct af *af, uint32_t sharp, bool locked)
@@ -1300,6 +1372,9 @@ static const struct {
 	{ "floats_from_the_graph", scenario_floats_from_the_graph },
 	{ "focus", scenario_focus },
 	{ "stills_in_the_dark", scenario_stills_in_the_dark },
+#ifdef HAKIOS_IOS27
+	{ "photograph_shape", scenario_photograph_shape },
+#endif
 };
 
 int

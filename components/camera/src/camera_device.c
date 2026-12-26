@@ -488,12 +488,15 @@ static const struct camera {
 	 * Darwin 26/27: the identity is an iPhone 11 (iPhone12,1), so the formats are N104's, from
 	 * CMCapture.framework/N104/AVCaptureSession.plist: "Photo", "Video-FullSensor-FES-30" (1080p and 720p at
 	 * 30 and the High preset), "Video-60" (back) or "Video-30" (front: UHD). None of D22's would match.
+	 * The second one is also what the 4:3 photograph's format ("Photo", its 30 a second companion) and 1440p's are matched
+	 * to, for the crop is not compared: it is 4:3, the whole sensor. iOS cuts a video's 16:9 out of it by the plist's own
+	 * SensorCrop; at 4224x2376 the photograph was 16:9 whatever the preview showed (hw44, hw49).
 	 */
 	{ false, "Back Camera", "com.apple.avfoundation.avcapturedevice.built-in_video:0", 4.25, 1.8, 1.4, 68.0,
-	  { { 4224, 3168, 60, true, 0, 0, 4032, 3024 }, { 4224, 3168, 30, true, 2304, 1728, 4224, 2376 },
+	  { { 4224, 3168, 60, true, 0, 0, 4032, 3024 }, { 4224, 3168, 30, true, 2304, 1728, 4032, 3024 },
 	    { 4224, 2384, 60, true, 0, 0, 4224, 2376 } }, 0x0503, 1.0 },  /* N104's DefaultSensorIDs */
 	{ true, "Front Camera", "com.apple.avfoundation.avcapturedevice.built-in_video:1", 2.71, 2.2, 1.0, 70.0,
-	  { { 4032, 3024, 30, true, 0, 0, 4032, 3024 }, { 4032, 3024, 30, true, 2112, 1584, 4032, 2268 },
+	  { { 4032, 3024, 30, true, 0, 0, 4032, 3024 }, { 4032, 3024, 30, true, 2112, 1584, 4032, 3024 },
 	    { 4032, 2272, 30, true, 0, 0, 4032, 2268 } }, 0x0514, 1.0 },
 #else
 	{ false, "Back Camera", "com.apple.avfoundation.avcapturedevice.built-in_video:0", 4.0, 1.8, 1.22, 65.0,
@@ -1204,6 +1207,20 @@ deliver(struct stream *s, struct output *out, const struct isp *isp, const struc
 		return false;
 	}
 
+#ifdef HAKIOS_IOS27
+	/*
+	 * A photograph is the whole sensor whatever the zoom: iOS takes no zoom of the ISP's for this output (the source node's
+	 * _ispAppliedZoomFactorFromSampleBufferMetadataDictionary: has none for it) and cuts it itself (FinalCropRect). Zoomed
+	 * here too, the photograph at 2x was 4x.
+	 */
+	struct isp whole;
+
+	if (strcmp(out->name, "StillImage") == 0) {
+		whole = *isp;
+		whole.zoom = 1;
+		isp = &whole;
+	}
+#endif
 	struct render_job job = { isp, f, raw, pb, pf, width, height, 8, strcmp(out->name, "StillImage") == 0 && pf != PF_BGRA };
 	uint64_t began = mach_absolute_time();
 

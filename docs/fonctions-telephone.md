@@ -21,7 +21,7 @@
 |---|---|---|---|---|
 | 1 | Fluidité et jeux 3D | 🔄 | trop lent dans les scènes lourdes ; bords non lissés ; textures au loin qui font des vagues | continu |
 | 2 | Filmer | 🔄 | plantage corrigé, à essayer | presque fini |
-| 3 | Rotation automatique, accéléromètre, gyroscope | 🔄 | la puce des capteurs répond déjà | une semaine au plus |
+| 3 | Rotation automatique, accéléromètre, gyroscope | 🔄 | l'accéléromètre répond et iOS voit le téléphone tourner (hw52), à essayer | presque fini |
 | 4 | Vraie veille (batterie) | ⬜ | faisable par étapes | environ une semaine |
 | 5 | Qualité des photos : couleurs, format, vitesse | 🔄 | images brutes préparées par la puce, puis couleurs | 1 à 3 semaines |
 | 6 | Données mobiles (4G) | ⬜ | faisable, un S20 le fait | 4 à 8 semaines |
@@ -65,7 +65,7 @@
 | ❌ App Store, compte Apple | il faudrait imiter les certificats d'Apple |
 | ❌ Empreinte digitale | iOS exige la puce de sécurité d'Apple |
 | ❌ NFC, Apple Pay | iOS attend une autre puce |
-| ❌ Les 2 derniers cœurs du processeur | choix de rester à 6 |
+| ❌ Les 2 derniers cœurs du processeur | le 7ᵉ est écrit, à essayer (hw54) ; le 8ᵉ sert au stockage, il faut d'abord un pilote direct |
 
 **Appels d'urgence :** ne jamais compter sur ce téléphone.
 

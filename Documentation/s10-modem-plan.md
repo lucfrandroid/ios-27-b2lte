@@ -1,7 +1,7 @@
 # The Galaxy S10's modem: the way to mobile data
 
-Step 1 (`s10_cp=1`, read only) has run on the phone (boot-hw61). Step 2a (`s10_cp=2`, the firmware copied into the modem's
-memory) is written and has **not** run. Nothing here has started the modem, and no code here can.
+Steps 1 and 2a (`s10_cp=1`, read only; `s10_cp=2`, the firmware copied into the modem's memory) have run on the phone (boot-hw61,
+boot-hw63). Step 2b (`s10_cp=3`, the first start) is written and has **not** run: the modem has never been started from here.
 
 Sources: **LOS** LineageOS android_kernel_samsung_exynos9820, `drivers/misc/modem_v1`, `mcu_ipc`, `cal-if` (GPL-2.0: facts
 only, no code); **DT** the phone's own device tree; **LOG** the phone's own kernel log under Samsung's kernel; **S20** Jesvi's
@@ -18,7 +18,8 @@ only, no code); **DT** the phone's own device tree; **LOG** the phone's own kern
 
 ## For the owner: what starting the modem would do
 
-A decision to take before step 2b. Nothing starts without it.
+The decision was asked before step 2b. The answer, as the main session passed it on: start it for a few seconds, up to its first
+message, knowing that it may transmit briefly. Reading `nv_data.bin` has **not** been agreed to.
 
 **It may transmit.**
 - On the Galaxy S20 the modem switched its radio on and joined LTE by itself, with no command to do so ("The CP powers RF and
@@ -74,12 +75,15 @@ What that does not say:
   ours wrote there is unlikely: the UEFI firmware images in use reserve all of 0xF0000000 + 0xB900000 (checked in the built
   `SILICIUM_UEFI-hakios*.fd`), so neither UEFI nor the loader is given memory there.
 - **The memory map** in BOOT, which Samsung's kernel found good, was refused by step 1's reader. The reader was too strict: it
-  wanted every part inside the window, and one (ZMC) may well be outside. Changed; to be seen at the next `kern.hakios.cp=1`.
-- **Whether the memory can be written.** Reading is not writing: step 2a says it.
+  wanted every part inside the window, and ZMC is outside. Read on boot-hw63: VSS 0x7800000, L2B 0x8000000, IPC 0xB200000, VPA
+  0xB700000, LOG 0xB900000 (0x2000000 bytes), ZMC 0x50000000 (0x1600000 bytes). But for ZMC, which it skips, Samsung's kernel
+  printed the same (LOG).
 
 **A loader built without `firmware.sh`'s flags puts its payload at 0xF0000000, in the modem's memory.**
 
-## Step 2a: `s10_cp=2`, the firmware in place (written, not run)
+## Step 2a: `s10_cp=2`, the firmware in place (run on boot-hw63)
+
+Measured: EL3 lets the memory be written; MAIN at 0xF0010000 and VSS at 0xF7800000 read back with their CRC; no restart.
 
 `sysctl kern.hakios.cp=2`, on demand and never at the start:
 
@@ -90,32 +94,112 @@ What that does not say:
 
 It leaves BOOT and the table where S-Boot put them: the places do not meet. NV is not filled in. A restart undoes all of it.
 
-Can that memory be written safely? As far as can be told from here, yes. Samsung's own kernel lets `cbd` write it from the
-same privilege level before the secure call, the modem is off, and it is reserved in UEFI. What is left is that EL3 may refuse a
-write until asked (mode 2 of SMC 0x82000700, which Samsung uses before a second load). Then the phone restarts, or the word does
-not stay and the step refuses. Neither touches the storage.
+## Step 2b: `s10_cp=3`, the first start (written, not run)
 
-Kept for later, because they belong with the secure call: BOOT to 0 and the table to 0x8000 (**assumed**: from its address), NV to
-0x5600000, then SMC 0x82001011 (0), SMC 0x82000700 (0 | 0xF0000000, BOOT's size, MAIN's size), while it answers 0x100
-SMC 0x82000700 (8, 0, 0), 4096 times at most, and SMC 0x82001011 (1). That call does not start the modem, by Samsung's driver.
-Doubts: whether the hypervisor lets it through, and whether EL3 then closes the memory to us.
+`sysctl kern.hakios.cp=3`, once per start of the phone. LOS paths are under `drivers/misc/modem_v1/` unless said.
 
-## Step 2b: the start (not written; needs the decision above)
+| # | Step | From |
+| --- | --- | --- |
+| 0 | Step 2a's checks; the firmware's own map must stay in memory we know. BOOT to 0, the table to 0x8000, MAIN, VSS; NV's place cleared, so that nothing old is taken for settings | cbd's rule for places (above) |
+| 1 | SMC 0x82001011 (0): the crypto block's clock | `link_device_shmem.c` `shmem_security_request()` |
+| 2 | Power: CP_CTRL_S bit 3 by SMC 0x82000700 (3 reads, 4 writes), PMU + 0x3000 bit 0, wait for + 0x3004 bit 0 and + 0x3024 bit 4 | the same, which calls `cal_cp_init()` before the check on this chip; `cal-if/pmucal_cp.c`, `pmucal_cp_exynos9820.h` |
+| 3 | SMC 0x82000700 (0xF0000000, BOOT's size, MAIN's size), then (8, 0, 0) while it answers 0x100; the clock off | the same; `mcu_ipc/shm_ipc.c` `shm_get_security_param2()`, `3()` |
+| 4 | The mailbox's 64 words cleared; word 2: active, revision, slots, panel | `modem_ctrl_s5000ap.c` `init_mailbox_regs()`, `s5000ap_on()` |
+| 5 | `AP2CP_CFG` (0x15020000) = 1: its processor runs | `s5000ap_on()`; the address: DT |
+| 6 | Wait 2 s for a boot state in word 3 | `s5000ap_boot_on()` |
+| 7 | The rings emptied, "BOOT" at + 0xB200000; wait 5 s for a message in word 1 | `shmem_start_download()` |
+| 8 | Always: interrupt 1, 10 ms, PMU + 0x3020 bit 16, + 0x3000 bit 0 to 0, wait for + 0x3004 bit 0 to be 0 | `s5000ap_off()` |
 
-1. Clear the shared words; word 2 = our state (phone active, board revision, SIM slots).
-2. Memory + 0xB200000: the word "BOOT" (0x424F4F54), access 1. `AP2CP_CFG` = 1, read back.
-3. Wait at most 2 s for a boot state other than 0 in word 3, then at most 15 s for INIT_START (0xC1) in word 1.
-4. Do **not** answer PIF_INIT_DONE nor INIT_END. Stop: interrupt 1 (wake), 10 ms, PMU + 0x3020 bit 16, + 0x3000 bit 0 to
-   0, wait for + 0x3004 bit 0 to be 0. A modem that does not go off is said in the log, and the phone is restarted.
+A watchdog does step 8 after 15 s if the sequence hangs. Nothing is answered to the modem. The log gets its state, its
+message's number and how far its rings moved, never what is in them. The only words sent are "BOOT" and our state.
 
-Between 2 and 3 Samsung's `cbd` also talks on the boot channel (215). Which messages the S10's needs is **not known**: the
-S9's and the S20's differ. It is the most likely place to be stuck.
+What keeps the modem to its memory: EL3 programs its window (a comment in Samsung's driver for the Exynos 9810,
+`modem_ctrl_ss310ap.c`; nothing in the source says it for the 9820). **This kernel cannot check it.** What it checks is that all the
+ranges in the firmware's map are apart from ours: 0xF0000000 to 0xFD900000 with the log, and ZMC, which Samsung's kernel has at
+0xD0000000 (LOG, `zmb_addr`). That the modem's 0x50000000 is that place is assumed from the equal sizes.
+
+Not settled by the source:
+- **Whether it says INIT_START without more.** After step 7 Samsung's `cbd`, which is not published, exchanges words with the
+  modem's boot code on channel 215. On the S7 and in the S9's `cbd` they are 0x900D, answered 0xA00D, then 0x9F00, answered 0xAF00
+  (eighty-twenty.org, 10 September 2020; hakios-starlte's `modem-plan.md`). For the S10 they are **not known**, and not sent. So the
+  likely best end of the first run is "its boot code runs, no message": that proves the check, the start and the stop.
+- Whether it needs NV before its first message. The source does not say. A message NV_REBUILDING (0xB) exists.
+- Whether `cbd` first asks for mode 2 (re-init), as on the S7 and the S9. Left out: the memory took the firmware without it.
+- The phone's revision: Samsung reads GPIOs; here it is what S-Boot told Android on this phone (26).
+
+## What others have: custom ROMs, open projects
+
+**Custom ROMs** (LineageOS, TWRP) have the kernel's side in source, which is what step 2b follows. The rest, the boot words and all
+the messages, is in two closed programs of Samsung's that they copy from the stock firmware: `cbd` and `libsec-ril.so`.
+
+These are the files we need, to read facts from. A search of this Mac (the port's trees, Downloads, Spotlight) found no copy.
+They should be in the phone's own **VENDOR** partition (`/dev/block/by-name/vendor`, `sda26`), if Android's is still there:
+- `/vendor/bin/cbd`
+- `/vendor/lib64/libsec-ril.so` (and `libsec-ril-dsds.so`, `libsec-ril-impl.so` if present)
+- `/vendor/etc/init/` files that name `cbd` or `rild`: the options `cbd` is started with
+
+The paths are the S9's and are **assumed** for the S10. The partition holds no personal data. Never committed.
+
+| Project | Licence | Fits this phone? |
+| --- | --- | --- |
+| libsamsung-ipc (Replicant, postmarketOS) | LGPL-2.1 in a mirror's COPYING, but GPL-3.0-or-later in the headers read: settle it before taking any code | Message groups and numbers yes, as a guide. No S9, S10 or S20 found. The mirror read has two devices of 2010; the original site and postmarketOS' pages did not answer |
+| Jesvi (Galaxy S20) | MIT for the messages; `tools/cellular` | **The closest.** The S9's library and the S20's use the same family, "IPC 4.1"; that the S10's does too is assumed. Sizes differ between phones |
+| Tony Garnock-Jones' S7 scripts | not read | The boot order and words. Texts are not shown to work there |
+
+## SMS
+
+Yes: texts have their own message group, 04, apart from data.
+
+- Receiving (S20 code, MIT): the modem says `04 07`, ready, and is answered `04 07` once; a text comes as `04 02` with a plain PDU
+  and is acknowledged with `04 06`, or the network sends it again. Jesvi's `sms-pdu.h` decodes it.
+- **That path never carried a text on the S20:** its operator, Jio, only delivers over IMS. The code exists, unproven.
+- Sending is `04 01`. Nobody has shown its layout for this family of modem; `libsec-ril.so` should give it.
+- Needs: SIM and registration. No data connection, no APN, no IMS where the operator still delivers texts by the network's
+  own signalling (2G, 3G, or "SMS over SGs" on LTE).
+
+**Depends on the operator:** exactly that last point. The owner's operator is not known here. An operator that only does texts
+over IMS makes them as large a job as on the S20: a data connection first, then a program that speaks SIP.
+
+**First visible proof:** receiving one text can come before data, one step after registration. Tried as soon as the phone is
+registered, it costs about a day, whatever the answer.
+
+## iOS' side
+
+CommCenter expects an Apple baseband: a `baseband` node in the device tree, the services AppleBaseband and AppleIPAppender in
+the kernel, interfaces `pdp_ip0`, and a modem that speaks Apple's own protocol: Intel's (ARI) for the iPhone 11 we
+present. None of it is documented. To answer it, a modem of that kind would have to be written in software: months, uncertain
+(`s10-hardware-research.md` 2.2). So, first:
+
+- **Data:** leave CommCenter aside. `en1` by `drivers/board/cell.c`: iOS treats it as a USB Ethernet adapter. No hook at all.
+- **SMS:** hook, as Jesvi does: `sms_bridge.m` in `imagent` puts texts into Messages and takes out those to send. It is written for
+  iOS 26 and its IMS program: to be adapted to 27.2 and to group 04. Before that, a text shown by a small tool is proof enough.
+
+## The quickest road
+
+Working time of an agent and the owner's tests, if nothing blocks. These are guesses; only A's code exists.
+
+| Step | What the owner sees | SIM | It transmits | Estimate |
+| --- | --- | --- | --- | --- |
+| A. `s10_cp=3`, the first start | log lines: runs, stops | no | should not, could | ready to test |
+| B. `cbd` and `libsec-ril.so` copied, read | nothing | no | no | 1 to 3 days |
+| C. The boot words; its message INIT_START | a log line | no | should not, could | 1 to 3 days after B |
+| D. Settings given from RAM, files server, rings; INIT_END | its version, "no SIM" | no | **yes, from here on**: the S20's did by itself | 1 to 2 weeks. **Needs the owner's yes for `nv_data.bin`** |
+| E. SIM and registration | the operator is found | **yes** | yes | 3 to 7 days |
+| F. One text received | the text, in a small tool | yes | yes | 1 day if the operator delivers it this way; else later, over IMS |
+| G. Data connection, `en1` | a page loads with Wi-Fi off | yes | yes | 1 to 2 weeks |
+| H. Texts in Messages, sending | Messages works | yes | yes | 1 to 2 weeks |
+| Later | bars, data switch, IPv6, calls | yes | yes | not estimated |
+
+A SIM put in before E changes nothing. A SIM with its PIN turned off saves writing the PIN's entry.
+
+Can be written now, tested against a played modem: D's rings (layout in LOS `include/sbd.h`, `link_device_memory_sbd.c`) and files
+server; E's and F's message reader. The sizes wait for B.
 
 ## Step 3: from INIT_START to an internet connection
 
 | Part | What it is | From Jesvi | Assumed work |
 | --- | --- | --- | --- |
-| Transport | Rings in 5 MB at + 0xB200000: description at + 0x800, its channels in the device tree, buffers from + 0x10000; interrupts by the mailbox (SPI 0x29) | The method and the frame format (SIPC5, MIT). **Not** its data receive path: the S20 has a packet engine in its own memory, the S10 receives in ring 0 (1024 descriptors of 8 bytes) | 1 to 2 weeks |
+| Transport | Rings in 5 MB at + 0xB200000: description at + 0x800, its channels in the device tree, buffers from + 0x10000; interrupts by the mailbox (SPI 0x29) | The method and the frame format (SIPC5, MIT). **Not** its data receive path: to be compared: LOS builds the S10 with `CONFIG_CP_PKTPROC`, a packet engine like the S20's, in the spare memory (0xD0000000) | 1 to 2 weeks |
 | Modem's files | Channel 245: it reads and writes its NV | `live-modem.c`'s server, `cell-provision.c`'s read of `nv_data.bin` out of EFS (MIT): EFS read only, copy in RAM | 2 to 4 days |
 | SIM | Channel 235, group 05: the modem reports the SIM itself; PIN entry is needed if the SIM has one (Jesvi has none) | Message formats | 2 to 4 days |
 | Registration | Groups 01 and 08: radio on, network, signal | `01 07` execute, `02 02` on, `01` off; notices `08 05` | 3 to 5 days |
@@ -123,8 +207,8 @@ S9's and the S20's differ. It is the most likely place to be stuck.
 | Interface | Packets to and from iOS | `drivers/board/cell.c` (`en1`, answers DHCP itself), IPv4 only; or Jesvi's tunnel plus `configd` keys, which carries IPv6 | 3 to 5 days |
 | iOS' side | Bars, data switch, APN | Its hooks in SpringBoard, Settings and CommCenter (MIT); a file for the APN | 1 week |
 
-About **5 to 8 weeks** after step 2b works, if nothing blocks. SMS and calls come after and are not in this count. No
-estimate is worth much before INIT_START has been seen.
+Those are a careful first count of the parts; the table above orders them for the quickest proof. No estimate is worth much before
+INIT_START has been seen.
 
 Licences: Jesvi's `tools/cellular` is MIT except `s5123-phy-evt1.h`, `s5123-live-link.h`, `live-pcie.c` and `phy-plan.py`
 (GPL-2.0), which are about PCIe and useless here. Its `ims-call.h`, `ims-media.h` and several scripts name no licence: ask before

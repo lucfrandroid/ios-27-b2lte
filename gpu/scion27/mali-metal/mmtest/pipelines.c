@@ -1003,7 +1003,7 @@ replay_kernel(NmbDevice *dev, NmbQueue *q, NmbLibrary *lib, char *line)
 }
 
 /* "T ... ok=1 name=NAME g=GRAPH": the kernel NAME, stitched again */
-static NmbLibrary *stitch_libs[8];
+static NmbLibrary *stitch_libs[64];
 static unsigned nr_stitch_libs;
 
 static void
@@ -1297,7 +1297,7 @@ main(int argc, char **argv)
       }
       stitch_libs[nr_stitch_libs++] = lib;
       char *more = getenv("MM_PIPELINES_STITCH") ? strdup(getenv("MM_PIPELINES_STITCH")) : NULL;
-      for (char *p = more; p && nr_stitch_libs < 8; ) {
+      for (char *p = more; p && nr_stitch_libs < sizeof(stitch_libs) / sizeof(stitch_libs[0]); ) {
          char *path = strsep(&p, ",");
          void *b = *path ? read_file(path, &size) : NULL;
          NmbLibrary *l = b ? mmd_library_new(dev, b, size, false) : NULL;

@@ -5883,7 +5883,9 @@ stitch_graph(struct air_ctx *c)
             struct air_val *v = value[src.index];
             if (!v)
                return air_error(c, "stitch: node %u takes the result of node %u, which has none", n, src.index);
-            if (fields) {
+            /* a struct of one field is that field: CoreImage's compiled CIKL takes coreimage::destination, a struct
+             * of a float2, and is given _ci_init_destcoord's float2 */
+            if (fields && !(width == 1 && v->kind == AIR_VAL_SSA)) {
                if (v->kind != AIR_VAL_AGG || v->num_elems != width)
                   return air_error(c, "stitch: node %u takes a struct of %u fields and node %u gives another shape",
                                    n, width, src.index);

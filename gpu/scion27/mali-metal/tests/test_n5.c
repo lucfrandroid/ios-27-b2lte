@@ -716,7 +716,7 @@ test_stitched_kernel(void)
       "0 0 0 61 0\t\t\n0 2 0 58 0\tt\t\n0 3 0 59 0\ts\t\n0 28 0 60 0\tm\t\n",
       "0 0 0 61 0\t\t\n0 29 0 1 0\ts\tsrc\n1 0 0 58 0\tt\t\n1 0 0 59 8\ts\t\n1 0 0 60 16\tm\t\n"
       "0 18 0 6 0\tc\t\n0 18 0 34 0\tp\t\n",
-      "0 0 0 61 0\t\t\n0 2 2 58 0\to\t\n0 18 0 6 0\tc\t\n0 18 0 34 0\tp\t\n",
+      "0 0 0 61 0\t\t\n0 2 2 58 0\to\t\n0 29 0 1 0\tc\tcol\n1 0 0 6 0\tv\t\n0 18 0 34 0\tp\t\n",
    };
    for (unsigned i = 0; i < 4 && fns[i]; i++) {
       char text[256], little[8];
@@ -732,7 +732,7 @@ test_stitched_kernel(void)
       {ST_HEAD "st_read(n2,buf0*32,gridpos);st_write(tex0,n3,gridpos) => void", NULL},
       {"st_src(tex1,samp0,buf0@16);st_read(n0,buf0*32,gridpos);st_write(tex0,n1,gridpos) => void", NULL},
       {ST_HEAD "st_read(n2,buf0*32,gridpos);st_write(tex0,n4,gridpos) => void", "node 4"},
-      {ST_HEAD "st_write(tex0,n2,gridpos) => void", "aggregate"},
+      {ST_HEAD "st_write(tex0,n2,gridpos) => void", "another shape"},
       {"st_src(samp0,samp0,buf0@16) => void", "sampler"},
       {"st_src(tex1,samp0) => void", "arguments"},
       {"st_none(gridpos) => void", "st_none"},

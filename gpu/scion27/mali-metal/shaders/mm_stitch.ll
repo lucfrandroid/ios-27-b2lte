@@ -5,7 +5,8 @@
 ;     struct src { texture2d<float> t; sampler s; constant float4 *m; };
 ;     [[visible]] src st_src(texture2d<float> t, sampler s, constant float4 *m) { return { t, s, m }; }
 ;     [[visible]] float4 st_read(src s, float4 k, uint2 p) { return s.t.sample(s.s, float2(p) * s.m->xy) * k; }
-;     [[visible]] void st_write(texture2d<float, access::write> o, float4 c, uint2 p) { o.write(c, p); }
+;     struct col { float4 v; }; // given st_read's float4, as CoreImage's destination { float2 } is given a float2
+;     [[visible]] void st_write(texture2d<float, access::write> o, col c, uint2 p) { o.write(c.v, p); }
 ;
 ; Hand-written, ours, MIT: only the SHAPE of the metadata is Apple's convention.
 source_filename = "mm_stitch"
@@ -69,7 +70,7 @@ define void @st_write(ptr addrspace(1) %o, <4 x float> %c, <2 x i32> %p) local_u
 !20 = !{!"air.stitching_info", null, !50, !50}
 !21 = !{!"air.stitching_info", null, !51, !52, !53}
 !22 = !{!"air.stitching_info", null, !54, !55, !50}
-!23 = !{!"air.stitching_info", null, !56, !55, !50}
+!23 = !{!"air.stitching_info", null, !56, !57, !50}
 !30 = !{i32 0, !"air.visible_input", !"air.arg_type_name", !"uint2", !"air.arg_name", !"p"}
 !31 = !{i32 1, !"air.visible_input", !"air.arg_type_name", !"uint2", !"air.arg_name", !"size"}
 !32 = !{i32 0, !"air.visible_input", !"air.arg_type_name", !"texture2d<float, sample>", !"air.arg_name", !"t"}
@@ -87,6 +88,7 @@ define void @st_write(ptr addrspace(1) %o, <4 x float> %c, <2 x i32> %p) local_u
 !54 = !{!"air.stitching_argument", !64, !"s"}
 !55 = !{!"air.stitching_argument", !65, !"c"}
 !56 = !{!"air.stitching_argument", !66, !"o"}
+!57 = !{!"air.stitching_argument", !67, !"c"}
 !60 = !{!"air.stitching_type", !70}
 !61 = !{!"air.stitching_type", !71}
 !62 = !{!"air.stitching_type", !72}
@@ -94,6 +96,7 @@ define void @st_write(ptr addrspace(1) %o, <4 x float> %c, <2 x i32> %p) local_u
 !64 = !{!"air.stitching_type", !74}
 !65 = !{!"air.stitching_type", !75}
 !66 = !{!"air.stitching_type", !76}
+!67 = !{!"air.stitching_type", !77}
 !70 = !{!"air.vector_type", i32 8, i32 8, null, !80, i32 2}
 !71 = !{!"air.texture_2d_type", i32 8, i32 8, null, !81, !"sample"}
 !72 = !{!"air.sampler_type", i32 8, i32 8, null}
@@ -101,9 +104,12 @@ define void @st_write(ptr addrspace(1) %o, <4 x float> %c, <2 x i32> %p) local_u
 !74 = !{!"air.struct_type", i32 24, i32 8, null, !"src", !82}
 !75 = !{!"air.vector_type", i32 16, i32 16, null, !81, i32 4}
 !76 = !{!"air.texture_2d_type", i32 8, i32 8, null, !81, !"write"}
+!77 = !{!"air.struct_type", i32 16, i32 16, null, !"col", !86}
 !80 = !{!"air.uint_type", i32 4, i32 4, null}
 !81 = !{!"air.float_type", i32 4, i32 4, null}
 !82 = !{!83, !84, !85}
 !83 = !{!"air.record_field", i32 0, i32 8, !71, !"t", null}
 !84 = !{!"air.record_field", i32 8, i32 8, !72, !"s", null}
 !85 = !{!"air.record_field", i32 16, i32 8, !73, !"m", null}
+!86 = !{!87}
+!87 = !{!"air.record_field", i32 0, i32 16, !75, !"v", null}

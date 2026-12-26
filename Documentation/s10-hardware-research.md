@@ -170,6 +170,8 @@ keeps the modem's writes in a private copy. [R] `cellular/provisioning.md`.
 - **Blockers:** the CP's firmware crash dumps are opaque; the owner's SIM and carrier are needed from registration on.
   Difficulty very high.
 
+The steps in detail, and what stands before the second: `s10-modem-plan.md`.
+
 ## 3. Sensors
 
 - **The hub is inside the Broadcom GPS chip.** `ssp` node, compatible `ssp,BCM4773`, on `spi_17` = `spi@10970000`

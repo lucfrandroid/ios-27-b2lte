@@ -31,6 +31,7 @@
 
 #include "compiler/glsl_types.h"
 #include "compiler/nir/nir_builder.h"
+#include "compiler/pan_nir.h"
 #include "drm-uapi/drm_fourcc.h"
 #include "lib/pan_blend.h"
 #include "lib/pan_earlyzs.h"
@@ -1071,6 +1072,7 @@ mm_switches_init(void)
    mm_sw.eager = mm_env_uint("MM_EAGER", 0, 2);
    mm_sw.pass_times = mm_env_uint("MM_PASS_TIMES", 0, 600);
    mm_sw.full_area = mm_env_uint("MM_FULL_AREA", 0, 1);
+   mm_sw.blend_per_sample = mm_env_uint("MM_BLEND_PER_SAMPLE", 0, 1);
    mm_sw.ycc_cpu = mm_env_uint("MM_YCC_CPU", 0, 1);
    mm_sw.aniso = MAX2(mm_env_uint("MM_ANISO", 1, 16), 1);
    mm_sw.any = mm_sw.skip_pipelines[0] || mm_sw.draw_limit != UINT32_MAX || mm_sw.pass_limit != UINT32_MAX ||
@@ -2040,12 +2042,122 @@ mm_lower_blend_const(nir_builder *b, nir_intrinsic_instr *intr, void *data)
    return true;
 }
 
+/* The part of Mesa's blend shader that reads, blends and writes the thread's one sample, once more at B's cursor for sample
+ * S, whose bit of the coverage is BIT; READ: the sample, if it was read already. */
+static void
+mm_blend_one_sample(nir_builder *b, nir_cf_list *one, unsigned s, nir_def *bit, nir_def *read)
+{
+   nir_def *number = nir_imm_int(b, s);
+   nir_if *nif = nir_push_if(b, nir_ine_imm(b, bit, 0)); /* (always so for a constant BIT: folded away) */
+   struct hash_table *map = _mesa_pointer_hash_table_create(NULL);
+   nir_cf_list_clone_and_reinsert(one, &nif->cf_node, b->cursor, map);
+   _mesa_hash_table_destroy(map, NULL);
+   nir_foreach_block_in_cf_node(block, &nif->cf_node)
+      nir_foreach_instr_safe(instr, block) {
+         if (instr->type != nir_instr_type_intrinsic)
+            continue;
+         nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+         if (intr->intrinsic == nir_intrinsic_load_sample_id)
+            nir_def_replace(&intr->def, number);
+         else if (intr->intrinsic == nir_intrinsic_load_cumulative_coverage_pan)
+            nir_def_replace(&intr->def, bit);
+         else if (intr->intrinsic == nir_intrinsic_load_tile_pan && read)
+            nir_def_replace(&intr->def, read);
+      }
+   b->cursor = nir_after_cf_node(&nif->cf_node);
+}
+
+/* The blend shader of a thread that runs once a pixel: that part for each covered sample. All covered, as inside a triangle:
+ * no branches, and the samples read together, so that one wait serves them all -- 16-bit ones, blended with neither a second
+ * source nor the blend colour: a blend shader has 16 registers and no memory to spill to. */
+static void
+mm_blend_all_samples(nir_shader *nir, const struct pan_blend_shader_key *key)
+{
+   const unsigned samples = key->nr_samples;
+   bool together = true;
+   const struct pan_blend_equation *eq = &key->equation;
+   const unsigned factors[4] = {eq->rgb_src_factor, eq->rgb_dst_factor, eq->alpha_src_factor, eq->alpha_dst_factor};
+   for (unsigned i = 0; i < 4; i++)
+      switch (factors[i]) {
+      case PIPE_BLENDFACTOR_CONST_COLOR: case PIPE_BLENDFACTOR_INV_CONST_COLOR:
+      case PIPE_BLENDFACTOR_CONST_ALPHA: case PIPE_BLENDFACTOR_INV_CONST_ALPHA:
+      case PIPE_BLENDFACTOR_SRC1_COLOR: case PIPE_BLENDFACTOR_INV_SRC1_COLOR:
+      case PIPE_BLENDFACTOR_SRC1_ALPHA: case PIPE_BLENDFACTOR_INV_SRC1_ALPHA:
+         together = false;
+      }
+   nir_function_impl *impl = nir_shader_get_entrypoint(nir);
+   nir_intrinsic_instr *from = NULL, *load = NULL, *to = NULL;
+   nir_foreach_block(block, impl)
+      nir_foreach_instr(instr, block)
+         if (instr->type == nir_instr_type_intrinsic) {
+            nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+            from = intr->intrinsic == nir_intrinsic_load_sample_id ? intr : from;
+            load = intr->intrinsic == nir_intrinsic_load_tile_pan ? intr : load;
+            to = intr->intrinsic == nir_intrinsic_blend_return_pan ? intr : to;
+         }
+   nir_cf_list one;
+   nir_builder b = nir_builder_at(nir_cf_extract(&one, nir_before_instr(&from->instr), nir_before_instr(&to->instr)));
+   nir_def *covered = nir_load_cumulative_coverage_pan(&b), *read[4] = {0};
+   const uint32_t all = BITFIELD_MASK(samples);
+   assert(samples <= ARRAY_SIZE(read));
+   nir_push_if(&b, nir_ieq_imm(&b, nir_iand_imm(&b, covered, all), all));
+   for (unsigned s = 0; together && s < samples && load->def.bit_size == 16; s++)
+      read[s] = nir_load_tile_pan(&b, 4, 16, pan_nir_tile_location_sample(&b, nir_intrinsic_io_semantics(load).location, nir_imm_int(&b, s)),
+                                  nir_imm_int(&b, 1u << s), nir_imm_int(&b, nir_src_as_uint(load->src[2])),
+                                  .dest_type = nir_intrinsic_dest_type(load), .io_semantics = nir_intrinsic_io_semantics(load));
+   for (unsigned s = 0; s < samples; s++)
+      mm_blend_one_sample(&b, &one, s, nir_imm_int(&b, 1u << s), read[s]);
+   nir_push_else(&b, NULL);
+   for (unsigned s = 0; s < samples; s++)
+      mm_blend_one_sample(&b, &one, s, nir_iand_imm(&b, covered, 1u << s), NULL);
+   nir_pop_if(&b, NULL);
+   nir_cf_delete(&one);
+   nir_progress(true, impl, nir_metadata_none);
+}
+
+/* GENX(pan_blend_create_shader) for a key of mm_blend_shader's; the tests run it */
+nir_shader *
+mm_blend_nir(const struct pan_blend_shader_key *key)
+{
+   struct pan_blend_state state;
+   memset(&state, 0, sizeof(state));
+   state.rt_count = key->rt + 1;
+   state.rts[key->rt].format = key->format;
+   state.rts[key->rt].nr_samples = key->nr_samples;
+   state.rts[key->rt].equation = key->equation;
+   nir_shader *nir = GENX(pan_blend_create_shader)(&state, key->src0_type, key->src1_type, key->rt);
+   if (nir && key->padding)
+      mm_blend_all_samples(nir, key);
+   return nir;
+}
+
+/* An attachment the fixed-function unit cannot blend, the function writing it */
+static bool
+mm_needs_blend_shader(const struct mm_pipeline *p, unsigned rt)
+{
+   return p->blend[rt].shader && p->rt_formats[rt] != PIPE_FORMAT_NONE && p->blend[rt].color_mask &&
+          ((p->fs.info.outputs_written >> (FRAG_RESULT_DATA0 + rt)) & 1);
+}
+
+/* A thread a sample: the function asks for it or reads the attachment (a sample's); for a blend shader, the switch, or a
+ * target blended in 32 bits, for which going over the samples may need more than a blend shader's 16 registers. */
+static bool
+mm_runs_per_sample(const struct mm_pipeline *p)
+{
+   bool per_sample = p->fs.info.fs.sample_shading || p->fs.info.fs.outputs_read;
+   for (unsigned rt = 0; rt < p->rt_count; rt++)
+      if (mm_needs_blend_shader(p, rt))
+         per_sample |= mm_sw.blend_per_sample ||
+                       nir_alu_type_get_type_size(pan_unpacked_type_for_format(util_format_description(p->rt_formats[rt]))) == 32;
+   return p->samples > 1 && per_sample;
+}
+
 /* panvk's get_blend_shader: GENX(pan_blend_create_shader) compiled as a blend shader, one per key and device */
 static uint64_t mm_blend_shader_locked(struct mm_device *dev, const struct pan_blend_shader_key *k);
 
 static uint64_t
 mm_blend_shader(struct mm_device *dev, enum pipe_format format, const struct pan_blend_equation *eq,
-                nir_alu_type src0_type, nir_alu_type src1_type, unsigned rt, unsigned samples)
+                nir_alu_type src0_type, nir_alu_type src1_type, unsigned rt, unsigned samples, bool all_samples)
 {
    struct pan_blend_shader_key key;
    memset(&key, 0, sizeof(key));
@@ -2054,6 +2166,7 @@ mm_blend_shader(struct mm_device *dev, enum pipe_format format, const struct pan
    key.src1_type = src1_type;
    key.rt = rt;
    key.nr_samples = samples;
+   key.padding = all_samples; /* (Mesa's 17 bits of nothing) */
    key.equation = *eq;
    pthread_mutex_lock(&dev->tables_lock);
    const uint64_t code = mm_blend_shader_locked(dev, &key);
@@ -2068,21 +2181,11 @@ static uint64_t
 mm_blend_shader_locked(struct mm_device *dev, const struct pan_blend_shader_key *k)
 {
    const struct pan_blend_shader_key key = *k;
-   const enum pipe_format format = key.format;
-   const nir_alu_type src0_type = key.src0_type, src1_type = key.src1_type;
-   const unsigned rt = key.rt;
-   const struct pan_blend_equation *eq = &key.equation;
    for (unsigned i = 0; i < dev->blend_shader_count; i++)
       if (!memcmp(&dev->blend_shaders[i].key, &key, sizeof(key)))
          return dev->blend_shaders[i].code;
 
-   struct pan_blend_state state;
-   memset(&state, 0, sizeof(state));
-   state.rt_count = rt + 1;
-   state.rts[rt].format = format;
-   state.rts[rt].nr_samples = key.nr_samples;
-   state.rts[rt].equation = *eq;
-   nir_shader *nir = GENX(pan_blend_create_shader)(&state, src0_type, src1_type, rt);
+   nir_shader *nir = mm_blend_nir(&key);
    if (!nir)
       return 0;
    NIR_PASS(_, nir, nir_shader_intrinsics_pass, mm_lower_blend_const, nir_metadata_control_flow, NULL);
@@ -2228,13 +2331,10 @@ mm_pack_fs_state(struct mm_pipeline *p)
       cfg.properties.allow_forward_pixel_to_be_killed = !fs->writes_global && earlyzs.kill != MALI_PIXEL_KILL_FORCE_LATE;
       cfg.multisample_misc.sample_mask = 0xFFFF;
       cfg.multisample_misc.multisample_enable = p->samples > 1;
-      cfg.multisample_misc.evaluate_per_sample = p->samples > 1 && (fs->fs.sample_shading || fs->fs.outputs_read);
-      for (unsigned rt = 0; p->samples > 1 && rt < p->rt_count; rt++) {
-         if (p->blend_shader[rt]) { /* it reads and writes one sample, whose number the thread must have (Gallium's) */
-            cfg.multisample_misc.evaluate_per_sample = true;
+      cfg.multisample_misc.evaluate_per_sample = mm_runs_per_sample(p);
+      for (unsigned rt = 0; p->samples > 1 && rt < p->rt_count; rt++)
+         if (p->blend_shader[rt]) /* it asks which samples the thread is of, or the number of its one sample */
             cfg.preload.fragment.sample_mask_id = true;
-         }
-      }
       /* no overdraw hints (PanVK v6 sets none): alpha0 lets the GPU drop a fragment of alpha 0, which an opaque
        * (replace) target must still write -- a compositor's transparent pixels */
       /* N1d: the tile buffer's depth test runs with no depth attachment too, and its function is a field whose zero
@@ -2420,12 +2520,10 @@ mm_pipeline_new(struct mm_device *dev, const struct mm_pipeline_desc *desc)
    memcpy(vs_rsd.cpu, &p->vs.rsd, sizeof(p->vs.rsd));
    p->vs_rsd = vs_rsd.gpu;
 
-   /* Blend shaders: an attachment the fixed-function unit cannot blend, the function writing it */
+   const bool all_samples = p->samples > 1 && !mm_runs_per_sample(p);
    for (unsigned rt = 0; rt < p->rt_count; rt++) {
       struct mm_blend_state *b = &p->blend[rt];
-      const bool writes = p->rt_formats[rt] != PIPE_FORMAT_NONE &&
-                          ((p->fs.info.outputs_written >> (FRAG_RESULT_DATA0 + rt)) & 1);
-      if (!b->shader || !writes || !b->color_mask)
+      if (!mm_needs_blend_shader(p, rt))
          continue;
       if (p->alpha_to_one) {
          mm_set_error("mali-metal: not supported: alpha to one with a blend shader (colour attachment %u)", rt);
@@ -2439,7 +2537,7 @@ mm_pipeline_new(struct mm_device *dev, const struct mm_pipeline_desc *desc)
       b->load_destination = pan_blend_reads_dest(eq);
       b->opaque = false;
       p->blend_shader[rt] = mm_blend_shader(dev, p->rt_formats[rt], &eq, p->fs.info.bifrost.blend[rt].type,
-                                            p->fs.info.bifrost.blend_src1_type, rt, p->samples);
+                                            p->fs.info.bifrost.blend_src1_type, rt, p->samples, all_samples);
       if (!p->blend_shader[rt])
          goto fail;
       /* Bifrost: the blend shader and the fragment shader in one 4 GB region, 16-byte aligned; the fragment shader's

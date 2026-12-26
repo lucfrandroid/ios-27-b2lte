@@ -224,6 +224,7 @@ struct mm_switches {
    unsigned pass_times; /* MM_PASS_TIMES=S: every S seconds, what the GPU's time went to (mm_pass_time) */
    unsigned ycc_cpu;   /* MM_YCC_CPU=1: YCbCr textures converted by the processors (mo_texture_new_ycc) */
    unsigned aniso;     /* MM_ANISO=N: the anisotropy a sampler gets at most (1: none, mo_anisotropy) */
+   unsigned blend_per_sample; /* MM_BLEND_PER_SAMPLE=1: with 4 samples and a blend shader, a thread a sample */
    unsigned full_area; /* MM_FULL_AREA=1: every fragment job over its whole target (mm_pass_end) */
    bool any;
 };
@@ -323,6 +324,7 @@ const char *mm_cache_ro_dir(void);
 void mm_pack_file_override(const char *path); /* tests */
 void mm_cache_ro_override(const char *dir); /* tests */ /* the image's read-only shader cache directory, or NULL (src/air.c) */
 struct nir_shader;
+struct nir_shader *mm_blend_nir(const struct pan_blend_shader_key *key);
 void mm_clip_fragment(struct nir_shader *, const struct pan_varying_layout *vs_layout);
 bool mm_nir_join_ubo_loads(struct nir_shader *);
 bool mm_compile_builtin(struct mm_device *dev, enum mm_builtin_shader which, const struct pan_varying_layout *vs_layout,

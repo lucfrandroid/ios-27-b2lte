@@ -1451,6 +1451,11 @@ test_mrt(void)
       CHECK(s4.multisample_misc.evaluate_per_sample && s4.preload.fragment.sample_mask_id, "a thread a sample, numbered");
       CHECK(!s1.multisample_misc.evaluate_per_sample && !s1.preload.fragment.sample_mask_id && fp->fs.code != fp4->fs.code,
             "one sample: as before");
+      four.blend[0] = (struct mm_blend_state){.set = true, .shader = true, .color_mask = 0xf, .metal = {4, 1, 1, 4, 1, 1}};
+      struct mm_pipeline *fb4 = mm_pipeline_new(x.dev, &four);
+      CHECK(fb4 && draw_state(x.f, fb4->fs_rsd).multisample_misc.evaluate_per_sample, "a fetch and a blend shader: still a thread a sample");
+      if (fb4)
+         mm_pipeline_destroy(fb4);
    }
    mm_pipeline_destroy(fp4);
    /* a fetch of an attachment the pipeline does not have: refused by name */
@@ -1735,6 +1740,155 @@ test_resolve_shader(void)
    fixture_finish(&x);
 }
 
+/* A blend shader run on the processor: a thread of COVERAGE (and of sample SAMPLE, when it is of one) over the tile's
+ * samples TILE. False when it does anything else than read and write covered samples of target 1. */
+struct blend_eval {
+   uint32_t coverage;
+   int sample;
+   const float (*src)[4], *constant;
+   float (*tile)[4];
+   bool bad;
+};
+
+static bool
+blend_eval_input(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   struct blend_eval *e = data;
+   const nir_io_semantics io = nir_intrinsic_has_io_semantics(intr) ? nir_intrinsic_io_semantics(intr) : (nir_io_semantics){0};
+   const float *v = NULL;
+   nir_def *to = NULL;
+   b->cursor = nir_before_instr(&intr->instr);
+   if (intr->intrinsic == nir_intrinsic_load_cumulative_coverage_pan)
+      to = nir_imm_int(b, e->coverage);
+   else if (intr->intrinsic == nir_intrinsic_load_sample_id && e->sample >= 0)
+      to = nir_imm_int(b, e->sample);
+   else if (intr->intrinsic == nir_intrinsic_load_blend_input_pan)
+      v = e->src[io.dual_source_blend_index];
+   else if (intr->intrinsic == nir_intrinsic_load_blend_const_color_rgba)
+      v = e->constant;
+   else
+      return false;
+   if (v) {
+      nir_def *c[4];
+      for (unsigned i = 0; i < 4; i++)
+         c[i] = nir_imm_floatN_t(b, v[i], intr->def.bit_size);
+      to = nir_vec(b, c, 4);
+   }
+   nir_def_replace(&intr->def, to);
+   return true;
+}
+
+/* the first read or write of the tile left: its value from TILE (or into it), and out of the way */
+static bool
+blend_eval_tile(nir_shader *nir, struct blend_eval *e)
+{
+   nir_function_impl *impl = nir_shader_get_entrypoint(nir);
+   nir_foreach_block(block, impl)
+      nir_foreach_instr(instr, block) {
+         if (instr->type != nir_instr_type_intrinsic)
+            continue;
+         nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+         const bool load = intr->intrinsic == nir_intrinsic_load_tile_pan, write = intr->intrinsic == nir_intrinsic_blend_pan;
+         if (!load && !write) {
+            e->bad |= intr->intrinsic != nir_intrinsic_blend_return_pan;
+            continue;
+         }
+         nir_builder b = nir_builder_at(nir_before_instr(instr));
+         b.constant_fold_alu = true;
+         e->bad |= !nir_src_is_const(intr->src[0]);
+         if (e->bad)
+            return false;
+         const uint32_t word = nir_src_as_uint(intr->src[0]);
+         if (load) {
+            unsigned s = 0;
+            while (s < 4 && nir_scalar_as_uint(nir_get_scalar(pan_nir_tile_rt_sample(&b, nir_imm_int(&b, 1), nir_imm_int(&b, s)), 0)) != word)
+               s++;
+            e->bad |= s == 4 || !(e->coverage >> (s & 3) & 1);
+            if (e->bad)
+               return false;
+            nir_def *c[4];
+            for (unsigned i = 0; i < 4; i++)
+               c[i] = nir_imm_floatN_t(&b, e->tile[s][i], intr->def.bit_size);
+            nir_def_replace(&intr->def, nir_vec(&b, c, 4));
+            return true;
+         }
+         e->bad |= word & ~e->coverage;
+         for (unsigned i = 0; i < 4; i++) {
+            const nir_scalar v = nir_scalar_resolved(intr->src[2].ssa, i);
+            e->bad |= !nir_scalar_is_const(v);
+            for (unsigned s = 0; s < 4 && !e->bad; s++)
+               if ((word >> s) & 1)
+                  e->tile[s][i] = nir_scalar_as_float(v);
+         }
+         nir_instr_remove(instr);
+         return true;
+      }
+   return false;
+}
+
+static bool
+blend_eval(const struct pan_blend_shader_key *key, struct blend_eval *e)
+{
+   nir_shader *nir = mm_blend_nir(key);
+   nir_shader_intrinsics_pass(nir, blend_eval_input, nir_metadata_control_flow, e);
+   do {
+      for (bool more = true; more;) {
+         more = nir_opt_constant_folding(nir);
+         more |= nir_opt_copy_prop(nir);
+         more |= nir_opt_dead_cf(nir);
+         more |= nir_opt_dce(nir);
+         more |= nir_opt_remove_phis(nir);
+      }
+   } while (!e->bad && blend_eval_tile(nir, e));
+   ralloc_free(nir);
+   return !e->bad;
+}
+
+/* The blend shader a thread of a whole pixel runs leaves in every sample what a thread a sample would: every coverage,
+ * samples that differ, one and two sources, the blend colour, a colour mask. */
+static void
+test_blend_all_samples(void)
+{
+   struct pan_blend_equation eq[6];
+   memset(eq, 0, sizeof(eq));
+   for (unsigned i = 0; i < ARRAY_SIZE(eq); i++) {
+      eq[i].blend_enable = true;
+      eq[i].color_mask = i == 5 ? 0x5 : 0xf;
+      eq[i].rgb_func = eq[i].alpha_func = i == 1 ? PIPE_BLEND_MAX : i == 2 ? PIPE_BLEND_REVERSE_SUBTRACT : PIPE_BLEND_ADD;
+      eq[i].rgb_src_factor = eq[i].alpha_src_factor = i == 3 ? PIPE_BLENDFACTOR_CONST_COLOR : i == 0 || i == 5 ? PIPE_BLENDFACTOR_SRC_ALPHA : PIPE_BLENDFACTOR_ONE;
+      eq[i].rgb_dst_factor = eq[i].alpha_dst_factor =
+         i == 4 ? PIPE_BLENDFACTOR_SRC1_COLOR : i == 0 || i == 5 ? PIPE_BLENDFACTOR_INV_SRC_ALPHA : PIPE_BLENDFACTOR_ONE;
+   }
+   static const float src[2][4] = {{0.5f, 2.0f, -0.25f, 0.75f}, {0.25f, 0.5f, 1.0f, 0.125f}}, constant[4] = {0.5f, 0.25f, 1.0f, 0.5f};
+   unsigned wrong = 0, bad = 0, changed = 0;
+   for (unsigned i = 0; i < ARRAY_SIZE(eq); i++)
+      for (unsigned type = 0; type < 2; type++)
+         for (uint32_t coverage = 0; coverage < 16; coverage++) {
+            struct pan_blend_shader_key key;
+            memset(&key, 0, sizeof(key));
+            key.format = PIPE_FORMAT_R16G16B16A16_FLOAT;
+            key.src0_type = key.src1_type = type ? nir_type_float32 : nir_type_float16;
+            key.rt = 1;
+            key.nr_samples = 4;
+            key.equation = eq[i];
+            float before[4][4], each[4][4], all[4][4];
+            for (unsigned k = 0; k < 16; k++)
+               before[k / 4][k % 4] = 0.125f * (k + 1);
+            memcpy(each, before, sizeof(each));
+            memcpy(all, before, sizeof(all));
+            for (int s = 0; s < 4; s++)
+               if ((coverage >> s) & 1)
+                  bad += !blend_eval(&key, &(struct blend_eval){.coverage = 1u << s, .sample = s, .src = src, .constant = constant, .tile = each});
+            key.padding = 1;
+            bad += !blend_eval(&key, &(struct blend_eval){.coverage = coverage, .sample = -1, .src = src, .constant = constant, .tile = all});
+            wrong += memcmp(each, all, sizeof(each)) != 0;
+            for (unsigned s = 0; s < 4; s++)
+               changed += (memcmp(before[s], all[s], sizeof(before[s])) != 0) != ((coverage >> s) & 1);
+         }
+   CHECK(!bad && !wrong && !changed, "all samples in one blend shader: %u not run, %u unlike a thread a sample, %u samples changed "
+         "or not against the coverage", bad, wrong, changed);
+}
+
 /* Four samples a pixel: SiriUICore's chip (memoryless samples, their mean into the drawable), VectorKit's snapshots
  * (samples in memory, depth and stencil), and samples stored then loaded by the next pass. */
 static void
@@ -1771,7 +1925,21 @@ test_samples(void)
       goto out;
    struct MALI_RENDERER_STATE r = draw_state(x.f, p->fs_rsd), b = draw_state(x.f, bp->fs_rsd), o = draw_state(x.f, one->fs_rsd);
    CHECK(r.multisample_misc.multisample_enable && !r.multisample_misc.evaluate_per_sample, "4 samples, shaded once a pixel");
-   CHECK(b.multisample_misc.evaluate_per_sample && b.preload.fragment.sample_mask_id, "a blend shader runs once a sample");
+   CHECK(!b.multisample_misc.evaluate_per_sample && b.preload.fragment.sample_mask_id, "a blend shader, shaded once a pixel");
+   pdesc.samples = 4;
+   mm_sw.blend_per_sample = 1;
+   struct mm_pipeline *old = mm_pipeline_new(x.dev, &pdesc);
+   mm_sw.blend_per_sample = 0;
+   CHECK(old && old->blend_shader[0] != bp->blend_shader[0] && draw_state(x.f, old->fs_rsd).multisample_misc.evaluate_per_sample,
+         "MM_BLEND_PER_SAMPLE: a thread a sample, its own blend shader");
+   if (old)
+      mm_pipeline_destroy(old);
+   pdesc.color_formats[0] = 125; /* rgba32Float */
+   old = mm_pipeline_new(x.dev, &pdesc);
+   CHECK(old && draw_state(x.f, old->fs_rsd).multisample_misc.evaluate_per_sample, "32-bit samples: a thread each");
+   if (old)
+      mm_pipeline_destroy(old);
+   pdesc.color_formats[0] = MM_FMT_BGRA8_UNORM;
    CHECK(!o.multisample_misc.multisample_enable && !o.multisample_misc.evaluate_per_sample, "one sample");
    CHECK(!r.stencil_mask_misc.alpha_to_coverage, "no alpha to coverage unasked");
    /* alpha to coverage and to one */
@@ -2520,6 +2688,7 @@ mm_test_encoder(void)
    test_function_constants();
    test_load();
    test_mrt();
+   test_blend_all_samples();
    test_samples();
    test_resolve_shader();
    test_shared_scratch();

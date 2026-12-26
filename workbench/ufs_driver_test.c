@@ -271,16 +271,19 @@ int ufshc_flush(uint8_t lun __unused) { return 0; }
 /* Settings' disk0 (BoardMedia.cpp) and the data volume's last commit (fs/apfs/apfs_rw.c): neither is here */
 int hakios_media_publish(const char *bsd_name __unused, uint64_t bytes __unused, uint32_t block_size __unused, int major __unused, int minor __unused) { return 0; }
 static volatile bool volume_busy, volume_fails;
-static unsigned volume_syncs;
+static unsigned volume_syncs, volume_says;
+static volatile bool volume_told_to_stop;
 bool
-apfs_rw_sync_all(void)
+apfs_rw_sync_all(const volatile bool *stop)
 {
 	volume_syncs++;
 	while (volume_busy) {
+		volume_told_to_stop |= stop != NULL && *stop;
 		usleep(1000);
 	}
 	return !volume_fails;
 }
+void apfs_rw_say(void) { volume_says++; }
 
 static void
 partition(uint32_t index, const char *name, uint32_t block_size, uint64_t blocks, uint64_t start_lba, uint8_t flags)
@@ -1145,6 +1148,7 @@ sleep_only_when_committed(void)
 	volume_busy = true;
 	CHECK(!hakios_sleep_flush() && logged("is NOT committed yet"), "one that does not end: %s", log_text);
 	CHECK(!hakios_sleep_flush() && volume_syncs == 3, "asked once: %u", volume_syncs);
+	CHECK(volume_told_to_stop && volume_says == 3, "told to stop, its state said: %u", volume_says);
 	volume_busy = false;
 	CHECK(hakios_sleep_flush(), "committed after all: %s", log_text);
 }

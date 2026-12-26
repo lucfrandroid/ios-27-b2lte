@@ -20,7 +20,8 @@ int apfs_rw_vfs_getattr(mount_t mp, struct vfs_attr *fsap, vfs_context_t ctx);
 int apfs_rw_sync(mount_t mp, int waitfor, vfs_context_t ctx);
 
 /* Every read-write volume's transaction committed, its files' pages first (the run is ending: loader_return) */
-bool apfs_rw_sync_all(void);
+bool apfs_rw_sync_all(const volatile bool *stop);
+void apfs_rw_say(void);
 
 extern const struct vnodeopv_desc apfs_rw_vnodeop_opv_desc;
 

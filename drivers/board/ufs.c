@@ -802,6 +802,7 @@ static bool ufs_var_native;                     /* this kernel's own driver writ
 static uint8_t ufs_var_lun;
 static uint64_t ufs_var_lba;                    /* the window's first block on its unit */
 static uint64_t ufs_var_writes, ufs_var_write_bytes, ufs_var_flushes, ufs_var_reads, ufs_var_read_bytes;
+static bool ufs_var_unflushed;                  /* written since the last flush began */
 static uint64_t ufs_var_loader_writes;          /* of the writes, those that went through the loader */
 static LCK_MTX_DECLARE(ufs_var_mtx, &ufs_lck_grp);      /* a block read, patched and written: one at a time */
 
@@ -845,6 +846,7 @@ ufs_var_write_blocks(uint64_t offset, const uint8_t *p, uint64_t len)
 		ufs_write_restore();
 		ufs_var_loader_writes++;
 	}
+	os_atomic_store(&ufs_var_unflushed, true, release);
 	if (error == 0) {
 		os_atomic_inc(&ufs_var_writes, relaxed);
 		os_atomic_add(&ufs_var_write_bytes, len, relaxed);
@@ -857,6 +859,7 @@ ufs_var_flush(void)
 {
 	int error = 0;
 
+	os_atomic_store(&ufs_var_unflushed, false, release);
 	if (ufs_var_native && ufs_native_on && ufshc_can_write()) {
 		error = ufshc_flush(ufs_var_lun);
 	} else if (ufs_page->write_can & BLOCK_CAN_FLUSH) {
@@ -867,6 +870,8 @@ ufs_var_flush(void)
 	/* (a loader that knows no flush has flushed and read back every write before it answered) */
 	if (error == 0) {
 		os_atomic_inc(&ufs_var_flushes, relaxed);
+	} else {
+		os_atomic_store(&ufs_var_unflushed, true, release);
 	}
 	return error == ENXIO ? 0 : error;
 }
@@ -1003,6 +1008,14 @@ int
 hakios_ufs_var_flush(void)
 {
 	return ufs_ready && ufs_write_part >= 0 ? ufs_var_flush() : ENXIO;
+}
+
+/* Whether something was written that no flush has been asked for since (fs/apfs/apfs_rw.c, at an fsync) */
+bool hakios_ufs_var_unflushed(void);
+bool
+hakios_ufs_var_unflushed(void)
+{
+	return os_atomic_load(&ufs_var_unflushed, acquire);
 }
 
 /* ---- the devices ---- */
@@ -1396,7 +1409,8 @@ static const struct cdevsw ufs_cdevsw = {
  * so twenty seconds here is well inside both. Nothing else of the way out has happened yet: the
  * GPU, the DSPs and this kernel's transfer list are still as the run had them.
  */
-extern bool apfs_rw_sync_all(void);    /* fs/apfs/apfs_rw.c */
+extern bool apfs_rw_sync_all(const volatile bool *stop);        /* fs/apfs/apfs_rw.c */
+extern void apfs_rw_say(void);
 
 /*
  * The starts of this kernel with the data volume that did not end well: counted in the first block past the volume, before
@@ -1486,20 +1500,55 @@ ufs_starts_allow(void)
 void
 hakios_var_orderly_end(void)
 {
-	(void)apfs_rw_sync_all();
+	(void)apfs_rw_sync_all(NULL);
 	ufs_starts_good();
 }
 
 /*
  * ... or to sleep (GenericARMPE::sleepKernel()), with every program stopped: before that they write faster than it ends.
- * In a thread of its own waited for 5 s; false, and the system is not to sleep, if the changes are not all on the flash.
+ * In a thread of its own waited for 5 s; false, and the system is not to sleep, if the changes are not all on the flash:
+ * the log then says what it was at, and it is told to stop, so as not to push the files for ever behind the programs.
  */
 static volatile enum { SLEEP_FLUSH_NONE, SLEEP_FLUSH_RUNS, SLEEP_FLUSH_DONE, SLEEP_FLUSH_FAILED } sleep_flush;
+static volatile bool sleep_flush_stop;
 
 static void
 sleep_flush_thread(__unused void *arg, __unused wait_result_t wr)
 {
-	sleep_flush = apfs_rw_sync_all() ? SLEEP_FLUSH_DONE : SLEEP_FLUSH_FAILED;
+	sleep_flush = apfs_rw_sync_all(&sleep_flush_stop) ? SLEEP_FLUSH_DONE : SLEEP_FLUSH_FAILED;
+}
+
+static bool
+sleep_flush_wait(unsigned most)
+{
+	thread_t thread;
+	unsigned ms = 0;
+
+	/* (one told to stop that has not come to its end: not started twice) */
+	for (; ms < most && sleep_flush == SLEEP_FLUSH_RUNS; ms += 10) {
+		IOSleep(10);
+	}
+	if (sleep_flush != SLEEP_FLUSH_RUNS) {
+		sleep_flush_stop = false;
+		sleep_flush = SLEEP_FLUSH_RUNS;
+		if (kernel_thread_start(sleep_flush_thread, NULL, &thread) != KERN_SUCCESS) {
+			sleep_flush = SLEEP_FLUSH_FAILED;
+			return false;
+		}
+		thread_set_thread_name(thread, "sleep-flush");
+		thread_deallocate(thread);
+	}
+	for (; ms < most && sleep_flush == SLEEP_FLUSH_RUNS; ms += 10) {
+		IOSleep(10);
+	}
+	printf("ufs: before the sleep the data volume %s (%u ms)\n", sleep_flush == SLEEP_FLUSH_DONE ? "is committed" :
+	    sleep_flush == SLEEP_FLUSH_RUNS ? "is NOT committed yet" : "COULD NOT be committed", ms);
+	if (sleep_flush != SLEEP_FLUSH_DONE) {
+		sleep_flush_stop = true;
+		apfs_rw_say();
+		return false;
+	}
+	return true;
 }
 
 bool hakios_sleep_flush(void);
@@ -1507,25 +1556,40 @@ bool hakios_sleep_flush(void);
 bool
 hakios_sleep_flush(void)
 {
-	thread_t thread;
-	unsigned ms = 0;
-
-	/* (one that has not come to its end is waited for again, not started twice) */
-	if (sleep_flush != SLEEP_FLUSH_RUNS) {
-		sleep_flush = SLEEP_FLUSH_RUNS;
-		if (kernel_thread_start(sleep_flush_thread, NULL, &thread) != KERN_SUCCESS) {
-			sleep_flush = SLEEP_FLUSH_FAILED;
-			return false;
-		}
-		thread_deallocate(thread);
-	}
-	for (; ms < 5000 && sleep_flush == SLEEP_FLUSH_RUNS; ms += 10) {
-		IOSleep(10);
-	}
-	printf("ufs: before the sleep the data volume %s (%u ms)\n", sleep_flush == SLEEP_FLUSH_DONE ? "is committed" :
-	    sleep_flush == SLEEP_FLUSH_RUNS ? "is NOT committed yet" : "COULD NOT be committed", ms);
-	return sleep_flush == SLEEP_FLUSH_DONE;
+	return sleep_flush_wait(5000);
 }
+
+/* kern.hakios.flush_test=N: the same flush, N s at most, with the phone awake and its programs running; 0: the figures alone */
+static void
+flush_test_thread(void *seconds, __unused wait_result_t wr)
+{
+	apfs_rw_say();
+	if (seconds != NULL && sleep_flush_wait(1000 * (unsigned)(uintptr_t)seconds)) {
+		apfs_rw_say();
+	}
+}
+
+static int
+flush_test_sysctl(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2, struct sysctl_req *req)
+{
+	int seconds = 0, changed = 0, error = sysctl_io_number(req, 0, sizeof(int), &seconds, &changed);
+	thread_t thread;
+
+	if (error != 0 || !changed) {
+		return error;
+	}
+	if (seconds < 0 || seconds > 60) {
+		return EINVAL;
+	}
+	if (kernel_thread_start(flush_test_thread, (void *)(uintptr_t)seconds, &thread) != KERN_SUCCESS) {
+		return ENOMEM;
+	}
+	thread_deallocate(thread);
+	return 0;
+}
+
+SYSCTL_PROC(_kern_hakios, OID_AUTO, flush_test, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, NULL, 0,
+    flush_test_sysctl, "I", "the flush before a sleep, without the sleep: N seconds at most; 0: what the data volume has done");
 
 void
 hakios_var_save_on_return(void)

@@ -100,6 +100,7 @@ struct apfs_rwmount {
 	lck_rw_t             rm_lock;
 	lck_mtx_t            rm_nlock;          /* the node table (rm_hash), and a node's n_vp, n_vid, n_state */
 	lck_mtx_t            rm_cmtx;           /* one commit at a time, its writes included */
+	lck_mtx_t            rm_pmtx;           /* one pass over the files' dirty pages at a time */
 	lck_mtx_t            rm_clock;          /* the writer's table of blocks (apfs_w's cache_lock) */
 	lck_mtx_t            rm_wake;           /* the committer's sleep */
 	lck_spin_t           rm_map_spin;       /* the nodes' n_map */
@@ -122,6 +123,13 @@ struct apfs_rwmount {
 	uint64_t             rm_t_make, rm_n_make, rm_t_vcreate, rm_n_vcreate, rm_t_remove, rm_n_remove;
 	uint64_t             rm_t_map, rm_n_map, rm_t_wmeta, rm_n_wmeta, rm_t_cwrite, rm_t_push, rm_n_push, rm_t_purge;
 	uint64_t             rm_t_lock, rm_n_lock, rm_t_strategy, rm_n_strategy, rm_t_slock, rm_n_slock;
+	/* the passes that push the files' dirty pages (rw_push): begun so far, and the one that runs, or the last */
+	uint64_t             rm_passes, rm_pass_t0, rm_pass_us, rm_pass_us_max;
+	uint64_t             rm_pass_files, rm_pass_outs, rm_pass_bytes, rm_pass_errors, rm_pass_most, rm_pass_most_id;
+	bool                 rm_pass_on;
+	const char          *rm_phase;          /* what the commit that has rm_cmtx is at, NULL: none */
+	uint64_t             rm_phase_t0;
+	uint32_t             rm_sync_gen;       /* the last apfs_rw_sync_all that committed it */
 	/* how long the lock is held, by where it was taken (under the lock) */
 #define HOLD_SITES 24
 	struct {
@@ -167,6 +175,7 @@ static LCK_MTX_DECLARE(apfs_rw_list_lock, &apfs_rw_grp);
 static struct apfs_rwmount *apfs_rw_mounts;
 
 extern bool hakios_vm_privileged(void);
+extern bool hakios_ufs_var_unflushed(void);     /* drivers/board/ufs.c */
 
 static uint64_t
 rw_us(uint64_t t0)
@@ -404,7 +413,7 @@ rw_changed(struct apfs_rwmount *rm, int error, const char *what)
 }
 
 static int rw_commit(struct apfs_rwmount *rm, bool push);
-static int rw_push_cb(vnode_t vp, void *arg);
+static void rw_push(struct apfs_rwmount *rm);
 
 /*
  * May an operation change the volume now, with BLOCKS of data besides? Called with the lock held exclusive, returns
@@ -446,6 +455,13 @@ rw_may_change(struct apfs_rwmount *rm, uint64_t blocks)
  * transaction freed are used again only after its writes are out (apfs_w's DURABLE). PUSH: every file's dirty pages
  * to the device first, for the extents committed to say what is there.
  */
+static void
+rw_phase(struct apfs_rwmount *rm, const char *phase)
+{
+	rm->rm_phase_t0 = mach_absolute_time();
+	rm->rm_phase = phase;
+}
+
 static int
 rw_commit(struct apfs_rwmount *rm, bool push)
 {
@@ -454,16 +470,23 @@ rw_commit(struct apfs_rwmount *rm, bool push)
 	int error;
 
 	if (push) {
-		(void)vnode_iterate(rm->rm_mp, 0, rw_push_cb, NULL);
+		rw_push(rm);
 	}
 	lck_mtx_lock(&rm->rm_cmtx);
+	rw_phase(rm, "waits for the lock");
 	rw_lock(rm);
 	if (rm->rm_broken || !rm->rm_dirty) {
 		error = rm->rm_broken ? EIO : 0;
 		rw_unlock(rm);
+		if (error == 0 && hakios_ufs_var_unflushed()) {
+			rw_phase(rm, "flushes the flash");      /* (data written where it was: no metadata says so) */
+			error = rw_dev_flush(rm);
+		}
+		rm->rm_phase = NULL;
 		lck_mtx_unlock(&rm->rm_cmtx);
 		return error;
 	}
+	rw_phase(rm, "gathers its writes");
 	t0 = mach_absolute_time();
 	rw_begin(rm);
 	error = apfs_wvol_flush(&rm->rm_v);
@@ -484,12 +507,14 @@ rw_commit(struct apfs_rwmount *rm, bool push)
 		rm->rm_broken = true;
 		rm->rm_broken_why = "a commit";
 		rw_unlock(rm);
+		rm->rm_phase = NULL;
 		lck_mtx_unlock(&rm->rm_cmtx);
 		return error;
 	}
 	l = apfs_w_take_io(&rm->rm_w);
 	rw_unlock(rm);
 	/* the writes, without the lock */
+	rw_phase(rm, "writes and flushes");
 	error = l != NULL ? apfs_w_io_write(&rm->rm_dev, rm->rm_w.bs, l) : 0;
 	rw_lock_at(rm, "rw_commit (after the writes)");
 	apfs_w_io_done(&rm->rm_w, l, error);
@@ -508,18 +533,48 @@ rw_commit(struct apfs_rwmount *rm, bool push)
 		}
 	}
 	rw_unlock(rm);
+	rm->rm_phase = NULL;
 	lck_mtx_unlock(&rm->rm_cmtx);
 	return error;
 }
 
 /* Every file's dirty pages to the device: what the extents committed next say is there, is (no lock held) */
 static int
-rw_push_cb(vnode_t vp, __unused void *arg)
+rw_push_cb(vnode_t vp, void *arg)
 {
+	struct apfs_rwmount *rm = arg;
+
 	if (vnode_isreg(vp) && ubc_getsize(vp) != 0) {
+		uint64_t outs = rm->rm_pass_outs;
+
 		(void)ubc_msync(vp, 0, ubc_getsize(vp), NULL, UBC_PUSHDIRTY | UBC_SYNC);
+		rm->rm_pass_files++;
+		if (rm->rm_pass_outs - outs > rm->rm_pass_most) {
+			rm->rm_pass_most = rm->rm_pass_outs - outs;
+			rm->rm_pass_most_id = NODE(vp)->n_id;
+		}
 	}
 	return VNODE_RETURNED;
+}
+
+/* One pass for all who wait for one: a pass begun after this call has pushed what was dirty at it */
+static void
+rw_push(struct apfs_rwmount *rm)
+{
+	const uint64_t before = os_atomic_load(&rm->rm_passes, acquire);
+
+	lck_mtx_lock(&rm->rm_pmtx);
+	if (rm->rm_passes == before) {
+		rm->rm_pass_files = rm->rm_pass_outs = rm->rm_pass_bytes = rm->rm_pass_errors = rm->rm_pass_most = 0;
+		rm->rm_pass_t0 = mach_absolute_time();
+		rm->rm_pass_on = true;
+		os_atomic_inc(&rm->rm_passes, release);
+		(void)vnode_iterate(rm->rm_mp, 0, rw_push_cb, rm);
+		rm->rm_pass_on = false;
+		rm->rm_pass_us = rw_us(rm->rm_pass_t0);
+		rm->rm_pass_us_max = MAX(rm->rm_pass_us_max, rm->rm_pass_us);
+	}
+	lck_mtx_unlock(&rm->rm_pmtx);
 }
 
 static void
@@ -1660,6 +1715,7 @@ static int
 rw_map(struct apfs_rwmount *rm, struct apfs_rwnode *node, uint64_t lblk, uint64_t want, bool write, uint64_t *p,
     uint64_t *run)
 {
+	bool alloc = false;
 	uint64_t t0;
 	int error;
 
@@ -1667,7 +1723,13 @@ rw_map(struct apfs_rwmount *rm, struct apfs_rwnode *node, uint64_t lblk, uint64_
 		*run = MIN(*run, want);
 		return 0;
 	}
-	if (write) {
+	/* (looked for first: a write over blocks that are there changes no metadata, and is no reason to commit) */
+	rw_lock_shared(rm);
+	t0 = mach_absolute_time();
+	error = write && rm->rm_broken ? EROFS : apfs_fs_map(&rm->rm_v, node->n_id, lblk, want, false, p, run);
+	if (error == 0 && write && *p == 0) {
+		rw_unlock_shared(rm);
+		alloc = true;
 		rw_lock(rm);
 		t0 = mach_absolute_time();
 		error = rm->rm_broken ? EROFS : 0;
@@ -1675,17 +1737,13 @@ rw_map(struct apfs_rwmount *rm, struct apfs_rwnode *node, uint64_t lblk, uint64_
 			rw_begin(rm);
 			error = rw_changed(rm, apfs_fs_map(&rm->rm_v, node->n_id, lblk, want, true, p, run), "allocating blocks");
 		}
-	} else {
-		rw_lock_shared(rm);
-		t0 = mach_absolute_time();
-		error = apfs_fs_map(&rm->rm_v, node->n_id, lblk, want, false, p, run);
 	}
 	if (error == 0) {
 		map_put(rm, node, lblk, *p, *run);
 	}
 	os_atomic_add(&rm->rm_t_map, rw_us(t0), relaxed);
 	os_atomic_inc(&rm->rm_n_map, relaxed);
-	if (write) {
+	if (alloc) {
 		rw_unlock(rm);
 	} else {
 		rw_unlock_shared(rm);
@@ -1757,6 +1815,7 @@ apfs_rw_pageout(struct vnop_pageout_args *ap)
 	struct apfs_rwnode *node = NODE(vp);
 	struct apfs_rwmount *rm = node->n_mount;
 	off_t filesize = ubc_getsize(vp);
+	int error = 0;
 
 	if (!vnode_isreg(vp) || ap->a_pl == NULL) {
 		if (!(ap->a_flags & UPL_NOCOMMIT) && ap->a_pl != NULL) {
@@ -1773,7 +1832,6 @@ apfs_rw_pageout(struct vnop_pageout_args *ap)
 	if (hakios_vm_privileged()) {
 		const uint64_t bs = 4096;
 		uint64_t first = (uint64_t)ap->a_f_offset / bs, end;
-		int error = 0;
 
 		end = (uint64_t)MIN((off_t)(ap->a_f_offset + ap->a_size), filesize);
 		end = (end + bs - 1) / bs;
@@ -1788,8 +1846,11 @@ apfs_rw_pageout(struct vnop_pageout_args *ap)
 			uint64_t p, run;
 
 			rw_begin(rm);
-			error = rm->rm_broken ? EROFS :
-			    rw_changed(rm, apfs_fs_map(&rm->rm_v, node->n_id, b, end - b, true, &p, &run), "allocating blocks");
+			error = rm->rm_broken ? EROFS : apfs_fs_map(&rm->rm_v, node->n_id, b, end - b, false, &p, &run);
+			if (error == 0 && p == 0) {
+				error = rw_changed(rm, apfs_fs_map(&rm->rm_v, node->n_id, b, end - b, true, &p, &run),
+				    "allocating blocks");
+			}
 			if (error == 0) {
 				map_put(rm, node, b, p, run);
 				b += run;
@@ -1803,7 +1864,13 @@ apfs_rw_pageout(struct vnop_pageout_args *ap)
 			return error;
 		}
 	}
-	return cluster_pageout(vp, ap->a_pl, ap->a_pl_offset, ap->a_f_offset, (int)ap->a_size, filesize, ap->a_flags);
+	error = cluster_pageout(vp, ap->a_pl, ap->a_pl_offset, ap->a_f_offset, (int)ap->a_size, filesize, ap->a_flags);
+	os_atomic_inc(&rm->rm_pass_outs, relaxed);
+	os_atomic_add(&rm->rm_pass_bytes, ap->a_size, relaxed);
+	if (error != 0) {
+		os_atomic_inc(&rm->rm_pass_errors, relaxed);
+	}
+	return error;
 }
 
 static int
@@ -2406,6 +2473,7 @@ rw_free(struct apfs_rwmount *rm)
 	lck_rw_destroy(&rm->rm_lock, &apfs_rw_grp);
 	lck_mtx_destroy(&rm->rm_nlock, &apfs_rw_grp);
 	lck_mtx_destroy(&rm->rm_cmtx, &apfs_rw_grp);
+	lck_mtx_destroy(&rm->rm_pmtx, &apfs_rw_grp);
 	lck_mtx_destroy(&rm->rm_clock, &apfs_rw_grp);
 	lck_mtx_destroy(&rm->rm_wake, &apfs_rw_grp);
 	lck_spin_destroy(&rm->rm_map_spin, &apfs_rw_grp);
@@ -2439,6 +2507,7 @@ apfs_rw_mount(mount_t mp, vnode_t devvp, const char *path, int volume, vfs_conte
 	lck_rw_init(&rm->rm_lock, &apfs_rw_grp, LCK_ATTR_NULL);
 	lck_mtx_init(&rm->rm_nlock, &apfs_rw_grp, LCK_ATTR_NULL);
 	lck_mtx_init(&rm->rm_cmtx, &apfs_rw_grp, LCK_ATTR_NULL);
+	lck_mtx_init(&rm->rm_pmtx, &apfs_rw_grp, LCK_ATTR_NULL);
 	lck_mtx_init(&rm->rm_clock, &apfs_rw_grp, LCK_ATTR_NULL);
 	lck_mtx_init(&rm->rm_wake, &apfs_rw_grp, LCK_ATTR_NULL);
 	lck_spin_init(&rm->rm_map_spin, &apfs_rw_grp, LCK_ATTR_NULL);
@@ -2577,17 +2646,25 @@ apfs_rw_sync(mount_t mp, __unused int waitfor, __unused vfs_context_t ctx)
 	return rw_commit(RM(mp), true);
 }
 
-/* Every change of every volume on the flash. It ends only once nobody writes any more; false: some could not be written. */
+/*
+ * Every change of every volume on the flash, the files' dirty pages too. It ends only once nobody writes any more, or
+ * when *STOP (NULL: never); false: some could not be written, or it was stopped.
+ */
 bool
-apfs_rw_sync_all(void)
+apfs_rw_sync_all(const volatile bool *stop)
 {
-	for (;;) {
+	static uint32_t gens;
+	const uint32_t gen = os_atomic_inc(&gens, relaxed);
+
+	while (stop == NULL || !*stop) {
 		struct apfs_rwmount *rm;
 		bool any = false, broken = false;
 
 		lck_mtx_lock(&apfs_rw_list_lock);
 		for (rm = apfs_rw_mounts; rm != NULL; rm = rm->rm_next) {
-			if (rm->rm_dirty && !rm->rm_broken) {
+			/* (once whatever it says: pages a program wrote through a mapping make no transaction) */
+			if ((rm->rm_dirty || rm->rm_sync_gen < gen) && !rm->rm_broken) {
+				rm->rm_sync_gen = MAX(rm->rm_sync_gen, gen);
 				any = true;
 				break;
 			}
@@ -2601,6 +2678,7 @@ apfs_rw_sync_all(void)
 			return false;
 		}
 	}
+	return false;
 }
 
 int
@@ -2704,16 +2782,19 @@ apfs_rw_vfs_getattr(mount_t mp, struct vfs_attr *fsap, __unused vfs_context_t ct
 
 /* ---- what it has done: sysctl kern.apfs_rw ---- */
 
-static int
-apfs_rw_sysctl(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2, struct sysctl_req *req)
+#define RW_TEXT 8192
+
+static size_t
+rw_text(char *buf)
 {
-	char *buf = kalloc_data(8192, Z_WAITOK | Z_ZERO | Z_NOFAIL);
 	size_t used = 0;
-	int error;
 
 	lck_mtx_lock(&apfs_rw_list_lock);
 	for (struct apfs_rwmount *rm = apfs_rw_mounts; rm != NULL && used < 4000; rm = rm->rm_next) {
-		used += (size_t)snprintf(buf + used, 8192 - used,
+		const struct apfs_spaceman_phys *sm = (const struct apfs_spaceman_phys *)(void *)rm->rm_w.sm;
+		const char *phase = rm->rm_phase;
+
+		used += (size_t)scnprintf(buf + used, RW_TEXT - used,
 		    "%s: xid %llu, %llu free of %llu, %llu commits (%llu ms, longest %llu ms), %llu ops, %llu fsyncs, %llu purged, "
 		    "%llu blocks held (%llu dirty)%s%s%s\n", vfs_statfs(rm->rm_mp)->f_mntonname, (unsigned long long)rm->rm_w.xid,
 		    (unsigned long long)apfs_w_space(&rm->rm_w), (unsigned long long)rm->rm_w.block_count,
@@ -2722,7 +2803,7 @@ apfs_rw_sysctl(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused i
 		    (unsigned long long)rm->rm_fsyncs, (unsigned long long)rm->rm_purged, (unsigned long long)rm->rm_w.nblocks,
 		    (unsigned long long)rm->rm_w.ndirty, rm->rm_broken ? ", BROKEN at " : "",
 		    rm->rm_broken ? rm->rm_broken_why : "", rm->rm_dirty ? ", changes not committed yet" : "");
-		used += (size_t)snprintf(buf + used, 8192 - used,
+		used += (size_t)scnprintf(buf + used, RW_TEXT - used,
 		    "  us/count: device reads %llu/%llu, writes %llu/%llu, flushes %llu/%llu; make %llu/%llu, vnode_create %llu/%llu, "
 		    "remove %llu/%llu, purge %llu, blockmap %llu/%llu, a write's metadata %llu/%llu, cluster_write %llu, "
 		    "push at close %llu/%llu, the lock waited %llu/%llu (shared %llu/%llu), strategy %llu/%llu\n",
@@ -2730,18 +2811,51 @@ apfs_rw_sysctl(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused i
 		    rm->rm_n_make, rm->rm_t_vcreate, rm->rm_n_vcreate, rm->rm_t_remove, rm->rm_n_remove, rm->rm_t_purge, rm->rm_t_map,
 		    rm->rm_n_map, rm->rm_t_wmeta, rm->rm_n_wmeta, rm->rm_t_cwrite, rm->rm_t_push, rm->rm_n_push, rm->rm_t_lock,
 		    rm->rm_n_lock, rm->rm_t_slock, rm->rm_n_slock, rm->rm_t_strategy, rm->rm_n_strategy);
-		used += (size_t)snprintf(buf + used, 8192 - used, "  the lock held (us: count, all, longest):");
+		used += (size_t)scnprintf(buf + used, RW_TEXT - used, "  the lock held (us: count, all, longest):");
 		for (int i = 0; i < HOLD_SITES && rm->rm_hold[i].name != NULL && used < 7800; i++) {
-			used += (size_t)snprintf(buf + used, 8192 - used, " %s %llu/%llu/%llu;", rm->rm_hold[i].name,
+			used += (size_t)scnprintf(buf + used, RW_TEXT - used, " %s %llu/%llu/%llu;", rm->rm_hold[i].name,
 			    rm->rm_hold[i].n, rm->rm_hold[i].us, rm->rm_hold[i].max);
 		}
-		used += (size_t)snprintf(buf + used, 8192 - used, "\n");
+		used += (size_t)scnprintf(buf + used, RW_TEXT - used, "\n  passes over the files' pages: %llu, the longest %llu ms; "
+		    "%s %llu ms: %llu files, %llu page-outs, %llu KB, %llu failed, %llu of them inode %llu's\n", rm->rm_passes,
+		    rm->rm_pass_us_max / 1000, rm->rm_pass_on ? "one runs since" : "the last took",
+		    (rm->rm_pass_on ? rw_us(rm->rm_pass_t0) : rm->rm_pass_us) / 1000, rm->rm_pass_files, rm->rm_pass_outs,
+		    rm->rm_pass_bytes >> 10, rm->rm_pass_errors, rm->rm_pass_most, rm->rm_pass_most_id);
+		used += (size_t)scnprintf(buf + used, RW_TEXT - used, "  a commit: %s, %llu ms; the lock last taken by %s; free "
+		    "queues %u of %u and %u of %u nodes' records%s\n", phase != NULL ? phase : "none",
+		    phase != NULL ? rw_us(rm->rm_phase_t0) / 1000 : 0, rm->rm_hold_site, rm->rm_w.fq[0].count,
+		    sm->sm_fq[0].sfq_tree_node_limit, rm->rm_w.fq[1].count, sm->sm_fq[1].sfq_tree_node_limit,
+		    apfs_w_queues_full(&rm->rm_w) ? ", FULL" : "");
 	}
 	lck_mtx_unlock(&apfs_rw_list_lock);
-	error = SYSCTL_OUT(req, buf, used + 1);
-	kfree_data(buf, 8192);
+	return used;
+}
+
+/* The same, to the log */
+void
+apfs_rw_say(void)
+{
+	char *buf = kalloc_data(RW_TEXT, Z_WAITOK | Z_ZERO | Z_NOFAIL), *at = buf, *line;
+
+	(void)rw_text(buf);
+	while ((line = strsep(&at, "\n")) != NULL) {
+		if (*line != 0) {
+			printf("apfs-rw: %s\n", line);
+		}
+	}
+	kfree_data(buf, RW_TEXT);
+}
+
+static int
+apfs_rw_sysctl(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2, struct sysctl_req *req)
+{
+	char *buf = kalloc_data(RW_TEXT, Z_WAITOK | Z_ZERO | Z_NOFAIL);
+	size_t used = rw_text(buf);
+	int error = SYSCTL_OUT(req, buf, used + 1);
+
+	kfree_data(buf, RW_TEXT);
 	return error;
 }
 
-SYSCTL_PROC(_kern, OID_AUTO, apfs_rw, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, apfs_rw_sysctl, "A",
+SYSCTL_PROC(_kern, OID_AUTO, apfs_rw, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, NULL, 0, apfs_rw_sysctl, "A",
     "the read-write APFS volumes: transactions, commits, space");

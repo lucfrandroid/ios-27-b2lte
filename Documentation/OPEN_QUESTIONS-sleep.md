@@ -13,6 +13,21 @@
 - A forced restart by the keys clears the log in memory. `panic_twrp=1` has a panic restart into TWRP by itself, where
   `/proc/last_kmsg` has it. A phone that hangs without a panic still leaves nothing.
 
+## What boot-hw62 showed (the same, `panic_twrp=1`)
+
+- Given up cleanly, no panic. XNU's own sync did not end in 5 s with the programs running, nor ours in 5 s with them stopped.
+- [M] Not blocked: 30 and 60 s later `apfs-commit` and one more kernel thread without a name both ran 700 to 1600 times a
+  second. By the code the second is the sleep's flush, which nothing had told to stop: it pushed the files on behind the
+  programs. It is stopped now.
+- Slow, by the code: the loader serves one request at a time and reads every write back; a commit was nearly all writes
+  of one block, 25 to 125 of them ([M] on a Mac, `apfs-wtest`, an empty 64 GiB volume). In the order of their addresses
+  they are 2.6 to 4.5 times fewer, the bytes on the volume the same.
+- XNU's sync, the committer and the sleep each made a pass of their own over every file, one after the other. Who waits now
+  shares the next one. A page written again where it was no longer makes a transaction.
+- **Not known: whether 5 s are enough now**, how long a pass and a flush of the flash take on the phone, and whether some
+  file is dirty at every pass. `kern.hakios.flush_test=30` runs the flush with the phone awake and logs it (`apfs-rw:`
+  lines); the programs write meanwhile, so there it may be told to stop. A sleep given up logs the same lines.
+
 ## Before that
 
 Nothing here has slept on the phone for certain. The generic part (`arch/arm64/kernel/psci_smp.c`) slept seven times in a row on

@@ -1,6 +1,6 @@
 # Galaxy S10 sous iOS 27 : ce qui marche, ce qui manque
 
-26 décembre 2026, d'après `boot-hw57`. « Marche » veut dire vu ou mesuré sur le téléphone.
+26 décembre 2026, d'après `boot-hw63`. « Marche » veut dire vu ou mesuré sur le téléphone.
 
 ## ✅ Marche
 
@@ -9,7 +9,7 @@
 - **Internet :** Wi-Fi, Safari, téléchargements, vidéo décodée par la puce (H.264 ; HEVC écrit mais éteint, VP9 à écrire, AV1 impossible sur cette puce).
 - **Capteurs :** rotation automatique et accéléromètre, lumière. Gyroscope et boussole : écrits, à vérifier.
 - **Son :** stéréo, micro, Dictaphone, écouteurs Bluetooth.
-- **Images :** fonds d'écran, icônes, horloge, widgets, Photos, Fichiers, Réglages.
+- **Images :** fonds d'écran, icônes, horloge, widgets (dès le démarrage), Photos, Fichiers, Réglages.
 - **Caméra arrière :** aperçu aux bonnes proportions, zoom 1x et 2x, photo.
 
 ## Ce qui reste, du plus important au moins important
@@ -20,11 +20,11 @@
 
 | N° | Fonction | État | Où on en est | Effort |
 |---|---|---|---|---|
-| 1 | Fluidité et jeux 3D | 🔄 | trop lent dans les scènes lourdes ; bords lissés et textures au loin corrigés, à vérifier (hw57) | continu |
-| 2 | Vraie veille (batterie) | 🔄 | commencée le 26 décembre | environ une semaine |
-| 3 | Données mobiles (4G) | 🔄 | commencées le 26 décembre ; un S20 le fait | 4 à 8 semaines |
+| 1 | Fluidité et jeux 3D | 🔄 | la plupart des scènes à 58 images/s ; particules 22, planète 33 ; bords lissés et textures au loin corrigés | continu |
+| 2 | Vraie veille (batterie) | 🔄 | essayée sur hw63 : annulée sans plantage, le stockage n'a pas fini de s'écrire en 5 s | environ une semaine |
+| 3 | Données mobiles (4G) | 🔄 | le logiciel du modem est chargé et vérifié en mémoire (hw63), le modem n'est pas démarré ; un S20 le fait | 4 à 8 semaines |
 | 4 | GPS | ⬜ | incertain, programme fermé de Broadcom | 10 jours ou plus |
-| 5 | Carte SD | ⬜ | faisable | 3 à 5 jours |
+| 5 | Carte SD | 🔄 | reconnue (exFAT, lecture seule) sur hw63, pas encore dans Fichiers | 3 à 5 jours |
 | 6 | Filmer, qualité des photos | 🟡 | filme, mais une image dure plusieurs secondes et le son est bruité ; mis de côté | 1 à 3 semaines |
 
 ### 2. Pour un téléphone complet

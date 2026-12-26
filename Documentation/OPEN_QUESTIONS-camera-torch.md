@@ -43,4 +43,12 @@ phone is said as such.
   and near ends are in its EEPROM and are said in the log ("the lens as calibrated"), and should replace those two once it is
   known whether they count 511 or 1023.
 - CMU_TOP's ISPPRE bus is put back at the stop, which the old port did not do: a second start is untried.
+- Filming is a slideshow on boot-hw52: one image stays for seconds, and the log has 400 frames in for 162 pictures given over
+  14 s. The film's sound is noisy, while Voice Memos records clean. Neither cause is known.
+- Only the preview's scaler is turned by us since f5395930. iOS' rotation and crop (the buffer's FinalCropRect) hold again for
+  films and for the apps' video. From the disassembly; a film that fails with -21774 would mean that rectangle is not sound.
+- Colours, left there (26 December 2026). What the code has: no colour matrix and no lens shading without the tuning file
+  (never committed), Bayer order GRBG, black 64, white balance gains held to 0.5-4 and near 1 in the logs (R 1.0-1.14,
+  B 1.03), sRGB's curve in buffers tagged 709 for the transfer and 601 for the matrix. Not checked: that the matrix and the
+  range computed are the ones tagged, the Bayer order against Samsung's sources, and why the gains stay near 1.
 - The tele (S5K3M3), the ultra-wide (S5K3P9) and the front sensor are not driven.

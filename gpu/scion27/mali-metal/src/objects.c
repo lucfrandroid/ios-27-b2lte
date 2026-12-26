@@ -3980,9 +3980,28 @@ mmd_texture_replace(NmbTexture *t, const uint64_t region[6], uint64_t level, uin
    return true;
 }
 
-bool
-mmd_texture_get_bytes(const NmbTexture *t, void *bytes, uint64_t bytes_per_row, uint64_t bytes_per_image,
-                      uint64_t length, const uint64_t region[6], uint64_t level, uint64_t slice)
+/* MM_LOG_RESULTS=1: 256 bytes spread over what the processors are about to read: an empty picture is all one value. */
+static void
+mo_log_result(const char *what, const NmbTexture *t, const void *bytes, uint64_t size)
+{
+   const uint8_t *p = bytes;
+   unsigned lo = 255, hi = 0, zero = 0;
+   if (size < 2048)
+      return;
+   for (unsigned i = 0; i < 256; i++) {
+      const uint8_t v = p[size / 256 * i + i % 8];
+      lo = MIN2(lo, v);
+      hi = MAX2(hi, v);
+      zero += !v;
+   }
+   mm_log("mali-metal: result: %s fmt %u %ux%u, %llu bytes: least %u most %u, %u of 256 zero", what,
+          t ? (unsigned)t->desc.format : 0, t ? (unsigned)t->desc.width : 0, t ? (unsigned)t->desc.height : 0,
+          (unsigned long long)size, lo, hi, zero);
+}
+
+static bool
+mo_texture_get_bytes(const NmbTexture *t, void *bytes, uint64_t bytes_per_row, uint64_t bytes_per_image,
+                     uint64_t length, const uint64_t region[6], uint64_t level, uint64_t slice)
 {
    uint64_t offset, zs;
    uint32_t pitch;
@@ -4013,6 +4032,20 @@ mmd_texture_get_bytes(const NmbTexture *t, void *bytes, uint64_t bytes_per_row, 
       for (uint64_t r = 0; r < rows; r++)
          memcpy((uint8_t *)bytes + z * bytes_per_image + r * bytes_per_row,
                 src + (region[2] + z) * zs + (region[1] / bh + r) * pitch + region[0] / bw * bb, row);
+   return true;
+}
+
+bool
+mmd_texture_get_bytes(const NmbTexture *t, void *bytes, uint64_t bytes_per_row, uint64_t bytes_per_image,
+                      uint64_t length, const uint64_t region[6], uint64_t level, uint64_t slice)
+{
+   if (!mo_texture_get_bytes(t, bytes, bytes_per_row, bytes_per_image, length, region, level, slice))
+      return false;
+   if (mm_switch_log_results()) { /* (all rows but the last, which may be short) */
+      uint32_t bw, bh;
+      mo_block(t->desc.format, &bw, &bh);
+      mo_log_result("getBytes", t, bytes, bytes_per_row * ((region[4] - 1) / bh));
+   }
    return true;
 }
 
@@ -5002,6 +5035,8 @@ mo_sync_segment_run(NmbCommandBuffer *cb, struct mm_gpu *gpu, unsigned first, un
    struct mm_range *in = stack_in, *out = stack_out;
    unsigned cap_in = 64, nr_in = 0, cap_out = 64, nr_out = 0;
    bool all = false;
+   struct { const void *cpu; uint64_t size; bool surface; } results[16];
+   unsigned nr_results = 0;
 
    for (unsigned p = first; p < end && !all; p++) {
       const struct mm_range *ranges;
@@ -5118,6 +5153,11 @@ mo_sync_segment_run(NmbCommandBuffer *cb, struct mm_gpu *gpu, unsigned first, un
       }
       if (used)
          mo_sync_why_add(d, why, why_bytes, &best);
+      if (used && after && mm_switch_log_results() && nr_results < 16) {
+         results[nr_results].cpu = (const uint8_t *)b->bo.cpu + (best.gpu > blo ? best.gpu - blo : 0);
+         results[nr_results].size = best_bytes;
+         results[nr_results++].surface = b->is_iosurface;
+      }
       if (used && !after && iosurface_only && b->length >= (1u << 20))
          b->cpu_dirty = false;
       if (used && after && iosurface_only)
@@ -5127,6 +5167,8 @@ mo_sync_segment_run(NmbCommandBuffer *cb, struct mm_gpu *gpu, unsigned first, un
 
    if (nr_out)
       gpu->ops->sync(gpu->impl, out, nr_out);
+   for (unsigned i = 0; i < nr_results; i++)
+      mo_log_result(results[i].surface ? "written surface" : "written caller memory", NULL, results[i].cpu, results[i].size);
    if (in != stack_in)
       free(in);
    if (out != stack_out)

@@ -989,6 +989,12 @@ mm_switch_ycc_cpu(void)
 }
 
 unsigned
+mm_switch_log_results(void)
+{
+   return mm_sw.log_results;
+}
+
+unsigned
 mm_switch_pass_times(void)
 {
    return mm_sw.pass_times;
@@ -1070,6 +1076,7 @@ mm_switches_init(void)
    mm_sw.no_load_hygiene = mm_env_uint("MM_NO_LOAD_HYGIENE", 0, 1);
    mm_sw.early = mm_env_uint("MM_EARLY", 0, 1);
    mm_sw.eager = mm_env_uint("MM_EAGER", 0, 2);
+   mm_sw.log_results = mm_env_uint("MM_LOG_RESULTS", 0, 1);
    mm_sw.pass_times = mm_env_uint("MM_PASS_TIMES", 0, 600);
    mm_sw.full_area = mm_env_uint("MM_FULL_AREA", 0, 1);
    mm_sw.blend_per_sample = mm_env_uint("MM_BLEND_PER_SAMPLE", 0, 1);

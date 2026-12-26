@@ -1,0 +1,43 @@
+--- a/tools/ios27/metal2/NativeBridgeMetalFrontend.mm
++++ b/tools/ios27/metal2/NativeBridgeMetalFrontend.mm
+@@ -875,6 +875,9 @@
+ - (NSArray *)stageInputAttributes {return @[];}
+ - (NSInteger)patchControlPointCount {return 0;}
+ - (MTLPatchType)patchType {return MTLPatchTypeNone;}
++@end
++@interface NSObject (NBCompiledLibrary)
++- (NSData *)libraryDataContents;   // _MTLLibrary's metallib
+ @end
+ // The target's own accessors of MTLFunctionConstantValues (as the offline frontend reads them); their ABI is checked before any call.
+ @interface MTLFunctionConstantValues (NBOriginalConstantAccess)
+@@ -3101,6 +3104,30 @@
+  if(!handle)return failWith<id<MTLLibrary>>(error,@"library",nil);
+  NBLibrary *library=[NBLibrary new];library.handle=handle;[library computeLibraryHash:bytes length:size];if(error)*error=nil;return (id<MTLLibrary>)library;
+ }
++// Metal source is compiled by Apple's own compiler service, through _MTLDevice's method (CoreImage: a kernel written as text, as
++// Photos' definition, white balance and noise filters are). The library it gives is Apple's class, whose functions ask the device's
++// Apple compiler for their arguments and give none here: its bytes are made a library of ours. A dynamic library stays as it is.
++static id<MTLLibrary> libraryFromCompiled(id<MTLDevice> device,id compiled,NSError **error) {
++ if(!compiled || ![compiled respondsToSelector:@selector(libraryDataContents)] || [(id<MTLLibrary>)compiled type]!=MTLLibraryTypeExecutable)return compiled;
++ NSData *bytes=[compiled libraryDataContents];
++ if(!bytes.length)return failWith<id<MTLLibrary>>(error,@"compiled library without bytes",nil);
++ NSError *why=nil;
++ id<MTLLibrary> library=[device newLibraryWithData:dispatch_data_create(bytes.bytes,bytes.length,nil,DISPATCH_DATA_DESTRUCTOR_DEFAULT) error:&why];
++ if(!library && error)*error=why;   // else what the compiler said (its warnings) stays
++ return library;
++}
++- (id<MTLLibrary>)newLibraryWithSource:(NSString *)source options:(MTLCompileOptions *)options error:(NSError **)error {
++ typedef id (*Compile)(id,SEL,NSString *,MTLCompileOptions *,NSError **) NS_RETURNS_RETAINED;
++ id compiled=((Compile)class_getMethodImplementation(objc_getClass("_MTLDevice"),_cmd))(self,_cmd,source,options,error);
++ return libraryFromCompiled((id<MTLDevice>)self,compiled,error);
++}
++- (void)newLibraryWithSource:(NSString *)source options:(MTLCompileOptions *)options completionHandler:(MTLNewLibraryCompletionHandler)handler {
++ typedef void (*Compile)(id,SEL,NSString *,MTLCompileOptions *,MTLNewLibraryCompletionHandler);
++ ((Compile)class_getMethodImplementation(objc_getClass("_MTLDevice"),_cmd))(self,_cmd,source,options,^(id<MTLLibrary> compiled,NSError *error) {
++  id<MTLLibrary> library=libraryFromCompiled((id<MTLDevice>)self,compiled,&error);
++  if(handler)handler(library,error);
++ });
++}
+ // Stitched libraries (iOS 27's CoreImage makes its kernels so: icon symbols, blurs, an image's average colour). Each graph becomes a
+ // line of text for mm_library_new_stitched, a node after the ones it needs: "_ci_early_out(gridpos,buf0*16);return(n0);... => void".
+ // Kernels only: a graph with an output node is a function for another pipeline to link, which nothing here has asked for yet.

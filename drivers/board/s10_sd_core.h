@@ -68,6 +68,7 @@ struct s10_sd_card {
 	unsigned step;                          /* the last command sent; for the log */
 	uint32_t status, answer;                /* ... RINTSTS and RESP0 after it */
 	uint32_t count;                         /* the blocks of the next command with data */
+	uint32_t looks, empty, full;            /* looks at the FIFO, and those that found nothing in it, or no room */
 	bool     blocks;                        /* addressed by the block (SDHC, SDXC), not the byte */
 };
 
@@ -175,8 +176,16 @@ sd_command(struct s10_sd_card *c, unsigned index, uint32_t argument, uint32_t fl
 			e = (c->status & SD_INT_ERRORS) == SD_INT_NOANSWER ? SD_E_NOANSWER : SD_E_ERROR;
 			break;
 		}
-		while (got < words && !(sd_rd(SD_STATUS) & 1u << 2)) {
-			out[got++] = sd_fifo();
+		if (got < words) {
+			const uint32_t state = sd_rd(SD_STATUS);
+
+			/* (how many words of 64 bits wait there, bits 29:17: one look for all of them, not one each) */
+			c->looks++;
+			c->empty += state >> 2 & 1;
+			c->full += state >> 3 & 1;
+			for (uint32_t n = state >> 17 & 0x1fff; n > 0 && got < words; n--) {
+				out[got++] = sd_fifo();
+			}
 		}
 		if ((c->status & done) == done && got == words) {
 			break;

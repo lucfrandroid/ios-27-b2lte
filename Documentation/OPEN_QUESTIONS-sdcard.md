@@ -13,10 +13,16 @@ can write to a card.
   it says "all of the disk" with a number larger than the card. That was a fault. Whether it is this card's case is not
   known: the log now has every entry, with the reason for one that is not looked into.
 
+## Known, from boot-hw63 (`s10_sd=2`)
+
+- A GPT with one exFAT volume, `/dev/disk2` and `disk2s1`. 1 MB took 724 ms: 1.4 MB/s, where the lines carry about 6.
+- Why so slow is **not known**. The processor asked the controller before each 8 bytes whether there were more; it now asks how
+  many there are and takes them all. The log's line says which side waits: the FIFO mostly full, the processor is too slow (DMA would be the way);
+  mostly empty, the card or its clock is.
+
 ## Not known
 
-- `s10_sd=2` has not run on the phone: many sectors in one command (18, with the controller's own command 12), the speed,
-  and what `diskarbitrationd`, which runs on the phone, does with an external disk whose file system it cannot mount.
+- What `diskarbitrationd`, which runs on the phone, does with an external disk whose file system it cannot mount.
 - A card taken out ends the disk until the next start.
 - The controller's DMA is not used: its descriptors go through Samsung's inline encryption, whose set-up is not known here.
 

@@ -90,7 +90,7 @@ sd_rd(uint32_t o)
 	polls++;
 	switch (o) {
 	case 0x44: return status;
-	case 0x48: return fifo_words ? 0 : 1u << 2;
+	case 0x48: return fifo_words ? (fifo_words < 5 ? fifo_words : 5) << 17 : 1u << 2;
 	case 0x6c: return 0x5342270a;
 	case 0x70: return 0x08e42541;
 	case 0x00: case 0x2c: return 0;

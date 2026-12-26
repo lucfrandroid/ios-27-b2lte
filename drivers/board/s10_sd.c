@@ -314,6 +314,7 @@ disk_make(const struct s10_sd_card *c, const struct s10_sd_part *volume)
 		return false;
 	}
 	disk_card = *c;
+	disk_card.looks = disk_card.empty = disk_card.full = 0;
 	disk_part[0].count = c->sectors;
 	disk_part[1].start = volume->start;
 	disk_part[1].count = volume->count;
@@ -340,8 +341,8 @@ disk_make(const struct s10_sd_card *c, const struct s10_sd_part *volume)
 	e = hakios_media_publish_card(UNIT, c->sectors * 512, volume->start * 512, volume->count * 512,
 	    strcmp(volume->volume, "exFAT") == 0 ? "Windows_NTFS" : strcmp(volume->volume, "FAT32") == 0 ? "DOS_FAT_32" : "DOS_FAT_16",
 	    bmajor);
-	hakios_say("s10_sd: /dev/disk%d and disk%ds1 (%s), READ ONLY; 1 MB in %llu us; to IOKit: %d\n", UNIT, UNIT, volume->volume,
-	    began, e);
+	hakios_say("s10_sd: /dev/disk%d and disk%ds1 (%s), READ ONLY; 1 MB in %llu us (the FIFO empty at %u of %u looks, full at %u); "
+	    "to IOKit: %d\n", UNIT, UNIT, volume->volume, began, disk_card.empty, disk_card.looks, disk_card.full, e);
 	return true;
 }
 

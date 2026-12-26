@@ -575,6 +575,7 @@ void
 GenericARMPE::sleepKernel(void)
 {
 	psci_sleep_say("the programs are stopped: the data volume is written");
+	IOService::getPMRootDomain()->reset_watchdog_timer(90);         /* (its 35 s are less than the flush may take: 45) */
 	if (hakios_sleep_flush()) {
 		super::sleepKernel();
 		psci_sleep_say("the processors are back");

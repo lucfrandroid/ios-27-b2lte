@@ -803,6 +803,7 @@ static uint8_t ufs_var_lun;
 static uint64_t ufs_var_lba;                    /* the window's first block on its unit */
 static uint64_t ufs_var_writes, ufs_var_write_bytes, ufs_var_flushes, ufs_var_reads, ufs_var_read_bytes;
 static bool ufs_var_unflushed;                  /* written since the last flush began */
+static uint64_t ufs_var_write_errors;
 static uint64_t ufs_var_loader_writes;          /* of the writes, those that went through the loader */
 static LCK_MTX_DECLARE(ufs_var_mtx, &ufs_lck_grp);      /* a block read, patched and written: one at a time */
 
@@ -850,6 +851,8 @@ ufs_var_write_blocks(uint64_t offset, const uint8_t *p, uint64_t len)
 	if (error == 0) {
 		os_atomic_inc(&ufs_var_writes, relaxed);
 		os_atomic_add(&ufs_var_write_bytes, len, relaxed);
+	} else {
+		os_atomic_inc(&ufs_var_write_errors, relaxed);
 	}
 	return error;
 }
@@ -1506,29 +1509,53 @@ hakios_var_orderly_end(void)
 
 /*
  * ... or to sleep (GenericARMPE::sleepKernel()), with every program stopped: before that they write faster than it ends.
- * In a thread of its own waited for 5 s; false, and the system is not to sleep, if the changes are not all on the flash:
- * the log then says what it was at, and it is told to stop, so as not to push the files for ever behind the programs.
+ * In a thread of its own, waited for as long as requests of the volume end; false, and the system is not to sleep, if
+ * none has for 3 s, or the time is over, or a write failed (the pages' own errors reach nobody: counted here). The log
+ * then says what it was at, and it is told to stop, so as not to push the files for ever behind the programs.
  */
+#define SLEEP_FLUSH_MOST_MS     45000   /* (GenericARMPE::sleepKernel() gives the root domain's watchdog 90 s for it) */
+#define SLEEP_FLUSH_STILL_MS    3000
 static volatile enum { SLEEP_FLUSH_NONE, SLEEP_FLUSH_RUNS, SLEEP_FLUSH_DONE, SLEEP_FLUSH_FAILED } sleep_flush;
 static volatile bool sleep_flush_stop;
 
 static void
 sleep_flush_thread(__unused void *arg, __unused wait_result_t wr)
 {
-	sleep_flush = apfs_rw_sync_all(&sleep_flush_stop) ? SLEEP_FLUSH_DONE : SLEEP_FLUSH_FAILED;
+	const uint64_t errors = os_atomic_load(&ufs_var_write_errors, relaxed);
+	const bool done = apfs_rw_sync_all(&sleep_flush_stop);
+
+	sleep_flush = done && os_atomic_load(&ufs_var_write_errors, relaxed) == errors ? SLEEP_FLUSH_DONE : SLEEP_FLUSH_FAILED;
+}
+
+/* The flush that runs waited for, MOST ms from T0 at most: whether none runs any more. *MS: since T0 */
+static bool
+sleep_flush_ends(uint64_t t0, unsigned most, uint64_t *ms)
+{
+	uint64_t seen = 0, moved = *ms, ns;
+
+	while (sleep_flush == SLEEP_FLUSH_RUNS && *ms < most && *ms - moved < SLEEP_FLUSH_STILL_MS) {
+		const uint64_t requests = ufs_var_writes + ufs_var_reads + ufs_var_flushes;
+
+		if (requests != seen) {
+			seen = requests;
+			moved = *ms;
+		}
+		IOSleep(10);
+		absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
+		*ms = ns / NSEC_PER_MSEC;
+	}
+	return sleep_flush != SLEEP_FLUSH_RUNS;
 }
 
 static bool
 sleep_flush_wait(unsigned most)
 {
+	const uint64_t t0 = mach_absolute_time(), bytes = ufs_var_write_bytes, writes = ufs_var_writes;
+	uint64_t ms = 0;
 	thread_t thread;
-	unsigned ms = 0;
 
 	/* (one told to stop that has not come to its end: not started twice) */
-	for (; ms < most && sleep_flush == SLEEP_FLUSH_RUNS; ms += 10) {
-		IOSleep(10);
-	}
-	if (sleep_flush != SLEEP_FLUSH_RUNS) {
+	if (sleep_flush_ends(t0, most, &ms)) {
 		sleep_flush_stop = false;
 		sleep_flush = SLEEP_FLUSH_RUNS;
 		if (kernel_thread_start(sleep_flush_thread, NULL, &thread) != KERN_SUCCESS) {
@@ -1538,11 +1565,11 @@ sleep_flush_wait(unsigned most)
 		thread_set_thread_name(thread, "sleep-flush");
 		thread_deallocate(thread);
 	}
-	for (; ms < most && sleep_flush == SLEEP_FLUSH_RUNS; ms += 10) {
-		IOSleep(10);
-	}
-	printf("ufs: before the sleep the data volume %s (%u ms)\n", sleep_flush == SLEEP_FLUSH_DONE ? "is committed" :
-	    sleep_flush == SLEEP_FLUSH_RUNS ? "is NOT committed yet" : "COULD NOT be committed", ms);
+	(void)sleep_flush_ends(t0, most, &ms);
+	printf("ufs: before the sleep the data volume %s (%llu ms, %llu KB in %llu writes)\n",
+	    sleep_flush == SLEEP_FLUSH_DONE ? "is committed" : sleep_flush == SLEEP_FLUSH_FAILED ? "COULD NOT be committed" :
+	    ms < most ? "is NOT committed, and nothing moves" : "is NOT committed yet", ms,
+	    (ufs_var_write_bytes - bytes) >> 10, ufs_var_writes - writes);
 	if (sleep_flush != SLEEP_FLUSH_DONE) {
 		sleep_flush_stop = true;
 		apfs_rw_say();
@@ -1556,7 +1583,7 @@ bool hakios_sleep_flush(void);
 bool
 hakios_sleep_flush(void)
 {
-	return sleep_flush_wait(5000);
+	return sleep_flush_wait(SLEEP_FLUSH_MOST_MS);
 }
 
 /* kern.hakios.flush_test=N: the same flush, N s at most, with the phone awake and its programs running; 0: the figures alone */

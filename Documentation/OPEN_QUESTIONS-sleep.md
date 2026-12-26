@@ -28,6 +28,18 @@
   file is dirty at every pass. `kern.hakios.flush_test=30` runs the flush with the phone awake and logs it (`apfs-rw:`
   lines); the programs write meanwhile, so there it may be told to stop. A sleep given up logs the same lines.
 
+## What boot-hw63 showed (the same)
+
+- [M] Given up at 5 s, but moving: the pass over the files had written 1614 files, 314 page-outs, 95 MB in 3.8 s (25 MB/s,
+  12 ms a page-out, one at a time). Awake, `flush_test=30`: 164 MB in 5 s of a pass, not committed in 30 s, the programs
+  writing on; the longest pass 62 s, early in the boot.
+- So the sleep now waits as long as requests of the volume end (none for 3 s, or 45 s in all: given up), and its pass has
+  the writes of up to 16 files under way at once, all waited for before the extents are committed. The root domain's
+  watchdog (35 s) is given 90 s for it. A write that failed gives the sleep up too: until now nobody was told.
+- **Not known: whether writes at once are faster on this flash.** The log's "N KB in M writes" over its ms, against 25 MB/s,
+  says so. If `kern.hakios.ufs_var_loader_writes` grows, they go through the loader one by one and nothing is gained.
+- While it writes, up to 45 s, the phone does not answer the power key: the screen is black.
+
 ## Before that
 
 Nothing here has slept on the phone for certain. The generic part (`arch/arm64/kernel/psci_smp.c`) slept seven times in a row on

@@ -127,6 +127,9 @@ struct apfs_rwmount {
 	uint64_t             rm_passes, rm_pass_t0, rm_pass_us, rm_pass_us_max;
 	uint64_t             rm_pass_files, rm_pass_outs, rm_pass_bytes, rm_pass_errors, rm_pass_most, rm_pass_most_id;
 	bool                 rm_pass_on;
+#define PASS_HELD 16
+	vnode_t              rm_pass_held[PASS_HELD];   /* files whose writes the pass has begun and not waited for */
+	uint32_t             rm_pass_next;
 	const char          *rm_phase;          /* what the commit that has rm_cmtx is at, NULL: none */
 	uint64_t             rm_phase_t0;
 	uint32_t             rm_sync_gen;       /* the last apfs_rw_sync_all that committed it */
@@ -538,6 +541,22 @@ rw_commit(struct apfs_rwmount *rm, bool push)
 	return error;
 }
 
+/* A pass begins a file's writes and goes on to the next one, not waiting (apfs_rw_sync_all with a STOP: before a sleep) */
+static volatile bool rw_pass_overlaps;
+
+/* The writes begun for the file at the pass's place in its ring waited for, and the place given to VP */
+static void
+rw_push_hold(struct apfs_rwmount *rm, vnode_t vp)
+{
+	vnode_t *held = &rm->rm_pass_held[rm->rm_pass_next++ % PASS_HELD];
+
+	if (*held != NULLVP) {
+		(void)vnode_waitforwrites(*held, 0, 0, 0, "apfs-rw-push");
+		(void)vnode_put(*held);
+	}
+	*held = vp;
+}
+
 /* Every file's dirty pages to the device: what the extents committed next say is there, is (no lock held) */
 static int
 rw_push_cb(vnode_t vp, void *arg)
@@ -546,12 +565,17 @@ rw_push_cb(vnode_t vp, void *arg)
 
 	if (vnode_isreg(vp) && ubc_getsize(vp) != 0) {
 		uint64_t outs = rm->rm_pass_outs;
+		const bool overlaps = rw_pass_overlaps;
 
-		(void)ubc_msync(vp, 0, ubc_getsize(vp), NULL, UBC_PUSHDIRTY | UBC_SYNC);
+		(void)ubc_msync(vp, 0, ubc_getsize(vp), NULL, UBC_PUSHDIRTY | (overlaps ? 0 : UBC_SYNC));
 		rm->rm_pass_files++;
 		if (rm->rm_pass_outs - outs > rm->rm_pass_most) {
 			rm->rm_pass_most = rm->rm_pass_outs - outs;
 			rm->rm_pass_most_id = NODE(vp)->n_id;
+		}
+		if (overlaps && vp->v_numoutput > 0) {
+			rw_push_hold(rm, vp);
+			return VNODE_CLAIMED;   /* (its reference is rw_push_hold's to give back) */
 		}
 	}
 	return VNODE_RETURNED;
@@ -570,6 +594,9 @@ rw_push(struct apfs_rwmount *rm)
 		rm->rm_pass_on = true;
 		os_atomic_inc(&rm->rm_passes, release);
 		(void)vnode_iterate(rm->rm_mp, 0, rw_push_cb, rm);
+		for (int i = 0; i < PASS_HELD; i++) {
+			rw_push_hold(rm, NULLVP);       /* (all on the device before the extents are committed) */
+		}
 		rm->rm_pass_on = false;
 		rm->rm_pass_us = rw_us(rm->rm_pass_t0);
 		rm->rm_pass_us_max = MAX(rm->rm_pass_us_max, rm->rm_pass_us);
@@ -2648,14 +2675,17 @@ apfs_rw_sync(mount_t mp, __unused int waitfor, __unused vfs_context_t ctx)
 
 /*
  * Every change of every volume on the flash, the files' dirty pages too. It ends only once nobody writes any more, or
- * when *STOP (NULL: never); false: some could not be written, or it was stopped.
+ * when *STOP (NULL: never); false: some could not be written, or it was stopped. With a STOP the passes over the
+ * files, one already running too, have the writes of several files under way at once.
  */
 bool
 apfs_rw_sync_all(const volatile bool *stop)
 {
 	static uint32_t gens;
 	const uint32_t gen = os_atomic_inc(&gens, relaxed);
+	bool done = false;
 
+	rw_pass_overlaps = stop != NULL;
 	while (stop == NULL || !*stop) {
 		struct apfs_rwmount *rm;
 		bool any = false, broken = false;
@@ -2672,13 +2702,15 @@ apfs_rw_sync_all(const volatile bool *stop)
 		}
 		lck_mtx_unlock(&apfs_rw_list_lock);
 		if (!any) {
-			return !broken;
+			done = !broken;
+			break;
 		}
 		if (rw_commit(rm, true) != 0) {
-			return false;
+			break;
 		}
 	}
-	return false;
+	rw_pass_overlaps = false;
+	return done;
 }
 
 int

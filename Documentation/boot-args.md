@@ -422,6 +422,12 @@ beside the code, so the file named in each heading has the full explanation.
 | --- | --- |
 | `s10_mfc` | s10_mfc=N 0 (default) nothing read or written; 1 only the look at the video decoder, sysctl kern.hakios.mfc=1; 2 its firmware, its tests (sysctl 3 and 4; 6 and 16 the encoder's) and /dev/hakios-mfc for H.264, decoded and encoded, which need the phone's own fw/mfc_fw.bin; 3 for HEVC too; 12 and 13 the same with the block's rate by the picture's size (needs s10_dvfs) and its clocks and power domain off after 10 s without a client (first kern.hakios.mfc=5: off and on once). Any failure leaves the block alone until the next boot and video in software |
 
+### `bsd/dev/board/s10_cp.c`
+
+| Argument | What the source says |
+| --- | --- |
+| `s10_cp` | s10_cp=N 0 (default) nothing read; 1 a look at the modem 20 s after the start, read only, in the log: its power, its mailbox, whether its memory is free, the RADIO partition's table and CRCs. The modem is not started |
+
 ### `bsd/dev/board/s10_bt.c`
 
 | Argument | What the source says |

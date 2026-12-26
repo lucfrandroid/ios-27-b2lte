@@ -1,6 +1,6 @@
 # Galaxy S10 sous iOS 27 : ce qui marche, ce qui manque
 
-26 décembre 2026, d'après `boot-hw63`. « Marche » veut dire vu ou mesuré sur le téléphone.
+26 décembre 2026, d'après `boot-hw65`. « Marche » veut dire vu ou mesuré sur le téléphone.
 
 ## ✅ Marche
 
@@ -21,11 +21,12 @@
 | N° | Fonction | État | Où on en est | Effort |
 |---|---|---|---|---|
 | 1 | Fluidité et jeux 3D | 🔄 | la plupart des scènes à 58 images/s ; particules 22, planète 33 ; bords lissés et textures au loin corrigés | continu |
-| 2 | Vraie veille (batterie) | 🔄 | essayée sur hw63 : annulée sans plantage, le stockage n'a pas fini de s'écrire en 5 s | environ une semaine |
-| 3 | Données mobiles (4G) | 🔄 | le logiciel du modem est chargé et vérifié en mémoire (hw63), le modem n'est pas démarré ; un S20 le fait | 4 à 8 semaines |
+| 2 | Vraie veille (batterie) | 🔄 | hw64 : s'endort pour de vrai (données écrites en 8 s), puis redémarre au lieu de se réveiller | environ une semaine |
+| 3 | Données mobiles (4G) | 🔄 | hw64 : premier démarrage du modem, son logiciel est accepté et tourne, puis il est éteint ; reste à lui parler | 4 à 8 semaines |
 | 4 | GPS | ⬜ | incertain, programme fermé de Broadcom | 10 jours ou plus |
-| 5 | Carte SD | 🔄 | reconnue (exFAT, lecture seule) sur hw63, pas encore dans Fichiers | 3 à 5 jours |
+| 5 | Carte SD | 🔄 | hw65 : module d'Apple chargé, lecture à 3,5 Mo/s ; iOS ne la monte pas encore, donc absente de Fichiers | 3 à 5 jours |
 | 6 | Filmer, qualité des photos | 🟡 | filme, mais une image dure plusieurs secondes et le son est bruité ; mis de côté | 1 à 3 semaines |
+| – | Charge sous iOS | 🟡 | hw64 : le chargeur ne se coupe plus (vu 7 min), température lue ; sur le port du Mac, la batterie baisse encore dès que le téléphone travaille | mur à essayer |
 
 ### 2. Pour un téléphone complet
 

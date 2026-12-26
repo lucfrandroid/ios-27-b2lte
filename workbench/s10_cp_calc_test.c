@@ -48,17 +48,17 @@ main(void)
 		struct cp_toc_entry e = { "MAIN", 0x2420, 0x40010000, 0x262D250, 1, 2 };
 		uint32_t at = 0;
 
-		assert(cp_load_offset(&e, &boot, 0x8000000, &at) && at == 0x10000);
+		assert(cp_load_offset(&e, &boot, 0x2410, 0x8000000, &at) && at == 0x10000);
 		e.load = 0x40002000;            /* over the BOOT that S-Boot left */
-		assert(!cp_load_offset(&e, &boot, 0x8000000, &at));
+		assert(!cp_load_offset(&e, &boot, 0x2410, 0x8000000, &at));
 		e.load = 0x3FFFFFFF;
-		assert(!cp_load_offset(&e, &boot, 0x8000000, &at));
+		assert(!cp_load_offset(&e, &boot, 0x2410, 0x8000000, &at));
 		e = (struct cp_toc_entry){ "VSS", 0x262F680, 0x47800000, 0x5DFBC0, 1, 3 };
-		assert(cp_load_offset(&e, &boot, 0x8000000, &at) && at == 0x7800000);
+		assert(cp_load_offset(&e, &boot, 0x2410, 0x8000000, &at) && at == 0x7800000);
 		e.size = 0x800001;
-		assert(!cp_load_offset(&e, &boot, 0x8000000, &at));
+		assert(!cp_load_offset(&e, &boot, 0x2410, 0x8000000, &at));
 		e.size = 0xFFFFFFFF;
-		assert(!cp_load_offset(&e, &boot, 0x8000000, &at));
+		assert(!cp_load_offset(&e, &boot, 0x2410, 0x8000000, &at));
 	}
 
 	/* the modem's window against its neighbours */
@@ -80,6 +80,13 @@ main(void)
 	put(raw + 36, 0x500000);
 	assert(cp_map_read(raw, &map) && map.count == 2 && map.dram == 0x7800000);
 	assert(strcmp(map.part[0].tag, ".VSS") == 0 && strcmp(map.part[1].tag, ".IPC") == 0 && map.part[1].at == 0xB200000);
+	assert(cp_map_within(&map, 0xD900000, 0x1600000) && !cp_map_within(&map, 0xB6FFFFF, 0x1600000));
+	put(raw + 28, 0x005A4D43);              /* "\0ZMC", as on the phone (boot-hw63) */
+	put(raw + 32, 0x50000000);
+	put(raw + 36, 0x1600000);
+	assert(cp_map_read(raw, &map) && cp_map_within(&map, 0xD900000, 0x1600000) && !cp_map_within(&map, 0xD900000, 0x15FFFFF));
+	put(raw + 32, 0x60000000);
+	assert(cp_map_read(raw, &map) && !cp_map_within(&map, 0xD900000, 0x1600000));
 	put(raw + 12, 11);
 	assert(!cp_map_read(raw, &map));
 

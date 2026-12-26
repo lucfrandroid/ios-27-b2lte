@@ -1,6 +1,6 @@
 /*
- * The Galaxy S10's modem (Samsung calls it the CP: a Shannon 5000 on the Exynos 9820's own die), two steps before
- * its start, which is not here. Boot-arg s10_cp=N:
+ * The Galaxy S10's modem (Samsung calls it the CP: a Shannon 5000 on the Exynos 9820's own die), then its first
+ * start. Boot-arg s10_cp=N:
  *
  *   0 (default)  nothing read
  *   1            on sysctl kern.hakios.cp=1, in the log: is the modem on (the PMU), what its mailbox says, does its
@@ -10,8 +10,12 @@
  *                they run in its memory, and read back by CRC. Only with the modem off, that memory apart from ours and
  *                still, and both sections good in RADIO. EL3 may refuse the first write and restart the phone; a restart
  *                undoes all of it
+ *   3            also, on kern.hakios.cp=3, once per start of the phone: all its sections but its settings (NV, whose place is
+ *                cleared), then the modem STARTED, listened to until its first message or for 7 s, and switched off
+ *                (s10_cp_start.h). It could transmit in that time. Nothing is answered to it; a watchdog switches it off
+ *                after 15 s
  *
- * No register is written, no partition, no secure call made. The modem is not started. RADIO is only read; EFS, SEC_EFS and
+ * Without 3 no register is written, no secure call made and the modem not started. No partition is written; EFS, SEC_EFS and
  * CPEFS are not opened. Nothing that names the phone or its owner (IMEI, IMSI, ICCID) is in what is read here.
  *
  * Facts from Samsung's modem_v1, mcu_ipc and cal-if (LineageOS android_kernel_samsung_exynos9820, GPL-2.0: read as data,
@@ -19,6 +23,7 @@
  */
 #include <kern/kalloc.h>
 #include <kern/thread.h>
+#include <kern/thread_call.h>
 #include <libkern/crc.h>
 #include <libkern/libkern.h>
 #include <machine/machine_routines.h>
@@ -38,15 +43,56 @@ extern void hakios_s10_cp_init(void);
 extern unsigned long gPhysBase, gPhysSize;     /* osfmk/arm64/arm_vm_init.c: the memory this kernel manages */
 
 #define PMU_PA          0x15860000ull
-#define CP_CONFIG       0x3000u         /* bit 0: powered */
-#define CP_STATUS       0x3004u         /* bit 0: it is */
-#define CP_IN           0x3024u         /* bit 4: its own start went through (0x3014, CP_CTRL_S, only EL3 may read) */
 #define MAILBOX_PA      0x15920000ull
-#define MAILBOX_SHARED  0x80u
+#define AP2CP_CFG_PA    0x15020000ull   /* the device tree's ap2cp_cfg_addr */
 #define WINDOW_PA       0xF0000000ull   /* the device tree's modem_if */
 #define WINDOW_BYTES    0xB900000u
 #define FIRMWARE_BYTES  0x8000000u      /* of it, the modem's own memory (0x7800000) and VSS: what is loaded goes there */
+#define LOG_BYTES       0x2000000u      /* cp_ram_logging, right behind the window */
+#define SPARE_PA        0xD0000000ull   /* modem_spare, the map's ZMC */
+#define SPARE_BYTES     0x1600000u
+#define IPC_AT          0xB200000u
 #define CHUNK           (1u << 20)
+/* shortcut: this very phone's (androidboot.revision, lcdtype in S-Boot's command line); read them for another S10 */
+#define PHONE_REVISION  26u
+#define PHONE_PANEL     0xA10013u
+
+enum cp_block { CP_PMU, CP_BOX, CP_CFG, CP_IPC, CP_BLOCKS };
+static volatile uint8_t *block[CP_BLOCKS];
+static bool cp_gave_up;
+
+static uint32_t
+cp_rd(enum cp_block b, uint32_t offset)
+{
+	return s10_rd(block[b], offset);
+}
+
+static void
+cp_wr(enum cp_block b, uint32_t offset, uint32_t value)
+{
+	s10_wr(block[b], offset, value);
+}
+
+static uint64_t
+cp_smc(uint64_t function, uint64_t first, uint64_t second, uint64_t third)
+{
+	register uint64_t x0 __asm__("x0") = function, x1 __asm__("x1") = first, x2 __asm__("x2") = second;
+	register uint64_t x3 __asm__("x3") = third;
+
+	__asm__ volatile ("smc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3) : : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11",
+	    "x12", "x13", "x14", "x15", "x16", "x17", "memory");
+	return x0;
+}
+
+static bool
+cp_given_up(void)
+{
+	return __atomic_load_n(&cp_gave_up, __ATOMIC_ACQUIRE);
+}
+
+#define cp_wait_ms(ms)  sleep_ms(ms)
+#define cp_say(...)     ((void)hakios_say(__VA_ARGS__))
+#include "s10_cp_start.h"
 
 /* all of it is mapped once: the mapping cannot be undone */
 static uint8_t *
@@ -64,31 +110,36 @@ window_map(void)
 static bool
 look_registers(void)
 {
-	volatile uint8_t *pmu = (volatile uint8_t *)ml_io_map(PMU_PA, 0x4000);
-	volatile uint8_t *box = (volatile uint8_t *)ml_io_map(MAILBOX_PA, 0x1000);
+	volatile uint8_t *pmu, *box;
 	uint32_t word[10];
 
+	if (block[CP_PMU] == NULL) {
+		block[CP_PMU] = (volatile uint8_t *)ml_io_map(PMU_PA, 0x4000);
+		block[CP_BOX] = (volatile uint8_t *)ml_io_map(MAILBOX_PA, 0x1000);
+	}
+	pmu = block[CP_PMU];
+	box = block[CP_BOX];
 	if (pmu == NULL || box == NULL) {
 		hakios_say("s10_cp: the PMU or the mailbox is not mapped\n");
 		return false;
 	}
-	hakios_say("s10_cp: PMU: configuration %x status %x in %x: the modem is %s\n", s10_rd(pmu, CP_CONFIG), s10_rd(pmu, CP_STATUS),
-	    s10_rd(pmu, CP_IN), (s10_rd(pmu, CP_STATUS) & 1) != 0 ? "powered" : "off");
+	hakios_say("s10_cp: PMU: configuration %x status %x in %x: the modem is %s\n", s10_rd(pmu, PMU_CP_CONFIG),
+	    s10_rd(pmu, PMU_CP_STATUS), s10_rd(pmu, PMU_CP_IN), (s10_rd(pmu, PMU_CP_STATUS) & 1) != 0 ? "powered" : "off");
 	for (unsigned i = 0; i < 10; i++) {
-		word[i] = s10_rd(box, MAILBOX_SHARED + 4 * i);
+		word[i] = s10_rd(box, BOX_WORD(i));
 	}
 	hakios_say("s10_cp: mailbox: to the modem %x (%s), from it %x (%s); state ours %x, its %x (boot state %u, LTE %u); "
 	    "speeds asked %x %x %x; time %x\n", word[0], cp_message_name(word[0]), word[1], cp_message_name(word[1]), word[2], word[3],
 	    word[3] >> 1 & 0xF, word[3] >> 5 & 1, word[5], word[6], word[7], word[9]);
 	hakios_say("s10_cp: mailbox: interrupts masked %x pending %x here, masked %x pending %x there\n", s10_rd(box, 0x10), s10_rd(box, 0x14),
 	    s10_rd(box, 0x24), s10_rd(box, 0x28));
-	return ((s10_rd(pmu, CP_CONFIG) | s10_rd(pmu, CP_STATUS)) & 1) == 0;
+	return ((s10_rd(pmu, PMU_CP_CONFIG) | s10_rd(pmu, PMU_CP_STATUS)) & 1) == 0;
 }
 
 static bool
 apart(const char *what, uint64_t pa, uint64_t bytes)
 {
-	bool meets = cp_ranges_meet(WINDOW_PA, WINDOW_BYTES, pa, bytes);
+	bool meets = cp_ranges_meet(WINDOW_PA, WINDOW_BYTES + LOG_BYTES, pa, bytes) || cp_ranges_meet(SPARE_PA, SPARE_BYTES, pa, bytes);
 
 	hakios_say("s10_cp: %s: %llx, %llx bytes: %s\n", what, pa, bytes, meets ? "IN THE MODEM'S MEMORY" : "apart");
 	return !meets;
@@ -111,7 +162,8 @@ look_ranges(void)
 	free &= apart("the log kept in RAM", ramlog, ramlog != 0 ? 0x200000 : 0);
 	free &= apart("the screen", 0xCA000000, 1440 * 3040 * 4);       /* device/samsung/beyond1lte/board.mk, this and the next */
 	free &= apart("the loader's payload", 0x8E000000, 0x8000000);
-	hakios_say("s10_cp: the modem's memory %llx, %x bytes, is %s\n", WINDOW_PA, WINDOW_BYTES, free ? "free of these" : "NOT FREE");
+	hakios_say("s10_cp: the modem's memory, %llx, %x bytes, its log behind it and %llx, %x bytes, is %s\n", WINDOW_PA, WINDOW_BYTES,
+	    SPARE_PA, SPARE_BYTES, free ? "free of these" : "NOT FREE");
 	return free;
 }
 
@@ -214,40 +266,73 @@ look_window(uint8_t *buffer, const struct cp_toc_entry *entry, unsigned n)
 	}
 }
 
-/* MAIN and VSS from RADIO to where they run. BOOT stays where S-Boot left it: its move belongs to the secure call. */
-static void
-load_sections(uint8_t *buffer, const struct cp_toc_entry *entry, unsigned n, uint32_t good)
+/* the settings' place cleared: what an earlier start of the phone left there is not to be taken for settings */
+static bool
+clear_settings(uint8_t *window, const struct cp_toc_entry *entry, unsigned n, const uint32_t *at, const struct cp_toc_entry *const *part,
+    unsigned parts)
 {
-	const struct cp_toc_entry *boot = cp_toc_find(entry, n, "BOOT");
-	const struct cp_toc_entry *part[2] = { cp_toc_find(entry, n, "MAIN"), cp_toc_find(entry, n, "VSS") };
-	uint8_t *window = window_map();
-	uint32_t at[2], before[2];
+	const struct cp_toc_entry *nv = cp_toc_find(entry, n, "NV");
+	uint32_t where = 0;
 
-	for (unsigned i = 0; i < 2; i++) {
-		if (window == NULL || boot == NULL || part[i] == NULL || (good >> (part[i] - entry) & 1) == 0 ||
-		    !cp_load_offset(part[i], boot, FIRMWARE_BYTES, &at[i])) {
-			hakios_say("s10_cp: load refused: %s has no good copy or no place\n", i == 0 ? "MAIN" : "VSS");
-			return;
+	if (nv == NULL || !cp_load_offset(nv, cp_toc_find(entry, n, "BOOT"), 0, FIRMWARE_BYTES, &where) || ((where | nv->size) & 3) != 0) {
+		return false;
+	}
+	for (unsigned i = 0; i < parts; i++) {
+		if (cp_ranges_meet(where, nv->size, at[i], part[i]->size)) {
+			return false;
 		}
 	}
-	if (cp_ranges_meet(at[0], part[0]->size, at[1], part[1]->size)) {
-		hakios_say("s10_cp: load refused: MAIN and VSS meet\n");
-		return;
+	for (uint32_t done = 0; done < nv->size; done += 4) {
+		*(volatile uint32_t *)(window + where + done) = 0;
+	}
+	__builtin_arm_dsb(0xf);
+	hakios_say("s10_cp: NV: %x bytes at %llx cleared, no settings given\n", nv->size, WINDOW_PA + where);
+	return true;
+}
+
+/*
+ * The firmware from RADIO to where it runs, true once read back: MAIN and VSS; and to start it, BOOT and the table, over what
+ * S-Boot left at the start.
+ */
+static bool
+load_sections(uint8_t *buffer, const struct cp_toc_entry *entry, unsigned n, uint32_t good, bool start)
+{
+	const struct cp_toc_entry *boot = cp_toc_find(entry, n, "BOOT");
+	const struct cp_toc_entry *part[4] = { cp_toc_find(entry, n, "MAIN"), cp_toc_find(entry, n, "VSS"), boot, cp_toc_find(entry, n, "TOC") };
+	static const char *const name[4] = { "MAIN", "VSS", "BOOT", "TOC" };
+	unsigned parts = start ? 4 : 2;
+	uint8_t *window = window_map();
+	uint32_t at[4], before[4];
+	bool whole = true;
+
+	for (unsigned i = 0; i < parts; i++) {
+		/* (the table has no CRC, i == 3) */
+		if (window == NULL || boot == NULL || part[i] == NULL || (i != 3 && (good >> (part[i] - entry) & 1) == 0) ||
+		    !cp_load_offset(part[i], boot, start ? 0 : boot->offset + boot->size, FIRMWARE_BYTES, &at[i])) {
+			hakios_say("s10_cp: load refused: %s has no good copy or no place\n", name[i]);
+			return false;
+		}
+		for (unsigned j = 0; j < i; j++) {
+			if (cp_ranges_meet(at[i], part[i]->size, at[j], part[j]->size)) {
+				hakios_say("s10_cp: load refused: %s and %s meet\n", name[i], name[j]);
+				return false;
+			}
+		}
 	}
 	/* UEFI keeps this memory reserved; should something use it all the same, it would likely change */
-	for (unsigned i = 0; i < 2; i++) {
+	for (unsigned i = 0; i < parts; i++) {
 		before[i] = window_crc(window, at[i], part[i]->size, buffer);
 	}
 	sleep_ms(2000);
-	for (unsigned i = 0; i < 2; i++) {
+	for (unsigned i = 0; i < parts; i++) {
 		if (window_crc(window, at[i], part[i]->size, buffer) != before[i]) {
 			hakios_say("s10_cp: load refused: something writes where %s goes\n", part[i]->name);
-			return;
+			return false;
 		}
 	}
 	hakios_say("s10_cp: first write to the modem's memory: if this line is the last, EL3 refuses it\n");
 	sleep_ms(200);                  /* the line is out */
-	for (unsigned i = 0; i < 2; i++) {
+	for (unsigned i = 0; i < parts; i++) {
 		volatile uint32_t *first = (volatile uint32_t *)(window + at[i]);
 		uint32_t was = *first;
 
@@ -255,36 +340,93 @@ load_sections(uint8_t *buffer, const struct cp_toc_entry *entry, unsigned n, uin
 		__builtin_arm_dsb(0xf);
 		if (*first != ~was) {
 			hakios_say("s10_cp: load refused: a write where %s goes does not stay\n", part[i]->name);
-			return;
+			return false;
 		}
 	}
-	for (unsigned i = 0; i < 2; i++) {
+	for (unsigned i = 0; i < parts; i++) {
+		uint32_t copied = 0;
+
 		for (uint32_t done = 0; done < part[i]->size; done += CHUNK) {
 			uint32_t bytes = MIN(CHUNK, part[i]->size - done);
 			int error = hakios_ufs_read_partition("radio", (uint64_t)part[i]->offset + done, buffer, bytes, NULL);
 
 			if (error != 0) {
 				hakios_say("s10_cp: load stopped: RADIO at %x: error %d\n", part[i]->offset + done, error);
-				return;
+				return false;
 			}
 			memcpy(window + at[i] + done, buffer, bytes);
+			copied = crc32(copied, buffer, bytes);
 		}
 		__builtin_arm_dsb(0xf);
+		before[i] = part[i]->crc != 0 ? part[i]->crc : copied;
 	}
-	for (unsigned i = 0; i < 2; i++) {
+	for (unsigned i = 0; i < parts; i++) {
+		bool same = window_crc(window, at[i], part[i]->size, buffer) == before[i];
+
 		hakios_say("s10_cp: %s, %x bytes at %llx: read back, CRC %s\n", part[i]->name, part[i]->size, WINDOW_PA + at[i],
-		    window_crc(window, at[i], part[i]->size, buffer) == part[i]->crc ? "good" : "BAD");
+		    same ? "good" : "BAD");
+		whole &= same;
 	}
+	return whole && (!start || clear_settings(window, entry, n, at, part, parts));
+}
+
+/* the firmware's own map, from RADIO: it must keep to the memory that look_ranges() saw free */
+static bool
+map_known(uint8_t *buffer, const struct cp_toc_entry *boot)
+{
+	struct cp_map map;
+
+	if (boot == NULL || boot->size < CP_MAP_IN_BOOT + CP_MAP_BYTES ||
+	    hakios_ufs_read_partition("radio", (uint64_t)boot->offset + CP_MAP_IN_BOOT, buffer, CP_MAP_BYTES, NULL) != 0 ||
+	    !cp_map_read(buffer, &map) || !cp_map_within(&map, WINDOW_BYTES + LOG_BYTES, SPARE_BYTES)) {
+		hakios_say("s10_cp: start refused: the firmware's memory map is not read, or leaves the memory we know\n");
+		return false;
+	}
+	return true;
+}
+
+static void
+cp_watchdog(__unused thread_call_param_t a, __unused thread_call_param_t b)
+{
+	__atomic_store_n(&cp_gave_up, true, __ATOMIC_RELEASE);
+	hakios_say("s10_cp: WATCHDOG: the start hangs: the modem is %s\n", cp_stop() ? "off (PMU)" : "STILL ON: restart the phone");
+}
+
+static void
+start_modem(const struct cp_toc_entry *entry, unsigned n)
+{
+	thread_call_t watchdog = thread_call_allocate(cp_watchdog, NULL);
+	struct cp_start s = { .window = (uint32_t)WINDOW_PA, .state = cp_our_state(PHONE_REVISION, 1, PHONE_PANEL) };
+	uint64_t deadline;
+	enum cp_end end;
+	bool off;
+
+	block[CP_CFG] = (volatile uint8_t *)ml_io_map(AP2CP_CFG_PA, 0x1000);
+	block[CP_IPC] = (volatile uint8_t *)ml_io_map_wcomb(WINDOW_PA + IPC_AT, 0x4000);
+	if (watchdog == NULL || block[CP_CFG] == NULL || block[CP_IPC] == NULL) {
+		hakios_say("s10_cp: start refused: nothing to watch it, or a block is not mapped\n");
+		return;
+	}
+	s.boot_size = cp_toc_find(entry, n, "BOOT")->size;
+	s.main_size = cp_toc_find(entry, n, "MAIN")->size;
+	clock_interval_to_deadline(15, NSEC_PER_SEC, &deadline);
+	thread_call_enter_delayed(watchdog, deadline);
+	end = cp_start(&s);
+	hakios_say("s10_cp: start: the end: %s\n", cp_end_name(end));
+	/* false: it fired, and is done with the modem */
+	off = thread_call_cancel_wait(watchdog) ? cp_stop() : (s10_rd(block[CP_PMU], PMU_CP_STATUS) & 1) == 0;
+	hakios_say("s10_cp: the modem is %s\n", off ? "off again (PMU)" : "STILL ON: restart the phone");
+	(void)thread_call_free(watchdog);
 }
 
 SYSCTL_DECL(_kern_hakios);              /* battery.c */
 static uint32_t cp_level;
-static bool cp_busy;
+static bool cp_busy, cp_started;
 
 static void
 s10_cp_thread(void *argument, __unused wait_result_t result)
 {
-	bool load = (uintptr_t)argument == 2;
+	bool load = (uintptr_t)argument >= 2, start = (uintptr_t)argument == 3;
 	uint32_t good = 0;
 	struct cp_toc_entry entry[CP_TOC_ENTRIES];
 	uint8_t *buffer = kalloc_data(CHUNK, Z_WAITOK);
@@ -297,12 +439,19 @@ s10_cp_thread(void *argument, __unused wait_result_t result)
 		if (!load) {
 			look_window(buffer, entry, n);
 		} else if (off && free) {
-			load_sections(buffer, entry, n, good);
+			if (!start) {
+				(void)load_sections(buffer, entry, n, good, false);
+			} else if (map_known(buffer, cp_toc_find(entry, n, "BOOT")) && load_sections(buffer, entry, n, good, true)) {
+				/* once: EL3 may keep that memory shut from now on */
+				cp_started = true;
+				start_modem(entry, n);
+			}
 		} else {
 			hakios_say("s10_cp: load refused: %s\n", off ? "its memory is not free" : "the modem is not off");
 		}
 		kfree_data(buffer, CHUNK);
-		hakios_say("s10_cp: done, %sthe modem not started\n", load ? "" : "nothing written, ");
+		hakios_say("s10_cp: done, %s\n", cp_started ? "the modem started and stopped" : load ? "the modem not started" :
+		    "nothing written, the modem not started");
 	}
 	__sync_lock_release(&cp_busy);
 }
@@ -318,11 +467,16 @@ cp_sysctl SYSCTL_HANDLER_ARGS
 	if (error != 0 || !changed) {
 		return error;
 	}
-	if (value < 1 || value > 2 || (uint32_t)value > cp_level) {
+	if (value < 1 || value > 3 || (uint32_t)value > cp_level) {
 		return ENOTSUP;
 	}
 	if (__sync_lock_test_and_set(&cp_busy, true)) {
 		return EBUSY;
+	}
+	if (cp_started) {
+		hakios_say("s10_cp: refused: the modem was started already; restart the phone first\n");
+		__sync_lock_release(&cp_busy);
+		return EALREADY;
 	}
 	if (kernel_thread_start(s10_cp_thread, (void *)(uintptr_t)value, &thread) != KERN_SUCCESS) {
 		__sync_lock_release(&cp_busy);
@@ -333,7 +487,7 @@ cp_sysctl SYSCTL_HANDLER_ARGS
 	return 0;
 }
 SYSCTL_PROC(_kern_hakios, OID_AUTO, cp, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, 0, 0, cp_sysctl, "I",
-    "1: look at the modem, read only (boot-arg s10_cp=1); 2: its firmware copied into its memory, not started (s10_cp=2)");
+    "1: look at the modem, read only (boot-arg s10_cp=1); 2: its firmware copied into its memory, not started (s10_cp=2); 3: the modem started, listened to and switched off (s10_cp=3)");
 
 void
 hakios_s10_cp_init(void)
@@ -345,5 +499,5 @@ hakios_s10_cp_init(void)
 		return;
 	}
 	cp_level = on;
-	hakios_say("s10_cp: s10_cp=%u: sysctl kern.hakios.cp=1 looks at the modem%s\n", on, on >= 2 ? ", 2 loads it, not started" : "");
+	hakios_say("s10_cp: s10_cp=%u: sysctl kern.hakios.cp=1 looks at the modem%s\n", on, on >= 3 ? ", 2 loads it, 3 STARTS it for a few seconds" : on >= 2 ? ", 2 loads it, not started" : "");
 }

@@ -83,17 +83,17 @@ struct cp_map {
 };
 
 /*
- * Where in the modem's memory a section goes: as far from its start as its address is from BOOT's. Not over what S-Boot
- * left there (the table and BOOT, as in the partition), and all of it within `room`.
+ * Where in the modem's memory a section goes: as far from its start as its address is from BOOT's. From `first` on (what
+ * S-Boot left there is before it), and all of it within `room`.
  */
 static inline bool
-cp_load_offset(const struct cp_toc_entry *e, const struct cp_toc_entry *boot, uint32_t room, uint32_t *at)
+cp_load_offset(const struct cp_toc_entry *e, const struct cp_toc_entry *boot, uint32_t first, uint32_t room, uint32_t *at)
 {
 	if (e->size == 0 || e->load < boot->load) {
 		return false;
 	}
 	*at = e->load - boot->load;
-	return *at >= (uint64_t)boot->offset + boot->size && *at <= room && e->size <= room - *at;
+	return *at >= first && *at <= room && e->size <= room - *at;
 }
 
 /* The memory map in the firmware, whose parts may be outside the window. Tags are text stored as big-endian words. */
@@ -120,6 +120,22 @@ cp_map_read(const uint8_t *bytes, struct cp_map *map)
 	return true;
 }
 
+/*
+ * Does the memory map keep the modem to the ranges we know: its window with the log behind it (`near` bytes), and ZMC, of
+ * `spare` bytes at most, which Samsung's kernel puts in the spare memory (shm_ipc.c, CONFIG_CP_LINEAR_WA)?
+ */
+static inline bool
+cp_map_within(const struct cp_map *map, uint32_t near, uint32_t spare)
+{
+	for (uint32_t i = 0; i < map->count; i++) {
+		if (strcmp(map->part[i].tag + 1, "ZMC") == 0 ? map->part[i].at != 0x50000000 || map->part[i].size > spare :
+		    map->part[i].at > near || map->part[i].size > near - map->part[i].at) {
+			return false;
+		}
+	}
+	return map->dram <= near;
+}
+
 /* a message in the mailbox: 0x80 it is one, 0x40 a command (else what has data waiting), and the command's number */
 static inline const char *
 cp_message_name(uint32_t message)
@@ -133,6 +149,8 @@ cp_message_name(uint32_t message)
 	case 0x7: return "CRASH_RESET";
 	case 0x8: return "PHONE_START";
 	case 0x9: return "CRASH_EXIT";
+	case 0xB: return "NV_REBUILDING";
+	case 0xE: return "SILENT_NV_REBUILD";
 	case 0xD: return "PIF_INIT_DONE";
 	default: return "a command";
 	}

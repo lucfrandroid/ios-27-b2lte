@@ -134,6 +134,8 @@ run s10_sd_test "$HERE/s10_sd_test.c"
 run s10_mfc_calc_test "$HERE/s10_mfc_calc_test.c"
 # ... its modem's (drivers/board/s10_cp_calc.h)
 run s10_cp_calc_test "$HERE/s10_cp_calc_test.c"
+# ... and its start, against a modem that is played (drivers/board/s10_cp_start.h)
+run s10_cp_start_test "$HERE/s10_cp_start_test.c"
 # ... and its library for VideoToolbox, on a Mac (components/video/inject_video.c)
 if [ "$(uname)" = Darwin ]; then
 	run video_decoder_test -Wno-four-char-constants -fobjc-arc -framework Foundation -framework CoreMedia -framework CoreVideo \

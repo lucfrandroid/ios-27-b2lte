@@ -291,7 +291,7 @@ sd_sysctl SYSCTL_HANDLER_ARGS
 	}
 	return value != 1 ? EINVAL : alive == NULL ? ENOTSUP : sd_look_soon();
 }
-SYSCTL_PROC(_kern_hakios, OID_AUTO, sd, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0, sd_sysctl, "I",
+SYSCTL_PROC(_kern_hakios, OID_AUTO, sd, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, 0, 0, sd_sysctl, "I",
     "1: look at the SD card again (boot-arg s10_sd=1); reads the megabytes of the card last seen");
 
 void hakios_s10_sd_init(void);

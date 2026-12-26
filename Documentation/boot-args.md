@@ -426,7 +426,7 @@ beside the code, so the file named in each heading has the full explanation.
 
 | Argument | What the source says |
 | --- | --- |
-| `s10_cp` | s10_cp=N 0 (default) nothing read; 1 a look at the modem 20 s after the start, read only, in the log: its power, its mailbox, whether its memory is free, the RADIO partition's table and CRCs. The modem is not started |
+| `s10_cp` | s10_cp=N 0 (default) nothing read; 1 a look at the modem on `sysctl kern.hakios.cp=1`, read only, in the log: its power, its mailbox, whether its memory is free, the RADIO partition's table and CRCs. The modem is not started |
 
 ### `bsd/dev/board/s10_bt.c`
 

@@ -133,7 +133,7 @@ sleep_sysctl SYSCTL_HANDLER_ARGS
 	thread_deallocate(thread);
 	return 0;
 }
-SYSCTL_PROC(_kern_hakios, OID_AUTO, sleep, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0, sleep_sysctl, "I",
+SYSCTL_PROC(_kern_hakios, OID_AUTO, sleep, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, 0, 0, sleep_sysctl, "I",
     "N: the system sleeps now, N seconds at most (boot-arg syssleep=); reads how many times it has slept");
 
 void hakios_s10_sleep_init(void);

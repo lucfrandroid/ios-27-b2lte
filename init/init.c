@@ -229,15 +229,11 @@ flash_root(const char *dev)
 			if (stat("/hakios/portrait-filters", &fw_st) == 0) {
 				/*
 				 * mkimage26.py leaves out PortraitFilters' Metal libraries, and Photos aborts without them as
-				 * soon as a photograph's light is changed (PortraitFilters.m, loadMetalLib): the two it
-				 * opens, over its directory as a union mount.
+				 * soon as a photograph's light is changed (PortraitFilters.m, loadMetalLib). The whole
+				 * directory: over a union mount CoreImage no longer finds the filters (CIHighKey, boot-hw59).
 				 */
-				ok = mount("bindfs", "/System/Library/CoreImage/PortraitFilters.cifilter", MNT_RDONLY | MNT_UNION,
-				    (void *)"/hakios/portrait-filters") == 0;
-				if (!ok) {
-					printf("  bindfs portrait-filters, union: %s\n", strerror(errno));
-				}
-				check(ok, "the Metal libraries Photos edits with");
+				check(bind_dir("/hakios/portrait-filters", "/System/Library/CoreImage/PortraitFilters.cifilter"),
+				    "the Metal libraries Photos edits with");
 			}
 		}
 		return;

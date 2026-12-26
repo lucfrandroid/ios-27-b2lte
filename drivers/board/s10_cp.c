@@ -3,7 +3,7 @@
  * only reads. Boot-arg s10_cp=N:
  *
  *   0 (default)  nothing read
- *   1            20 s after the start, once, in the log: is the modem on (the PMU), what its mailbox says, does its
+ *   1            on sysctl kern.hakios.cp=1, in the log: is the modem on (the PMU), what its mailbox says, does its
  *                memory meet any of ours, the RADIO partition's table and whether each section is whole (CRC); then,
  *                last because EL3 could refuse it, whether what S-Boot left in the modem's memory is still that firmware
  *
@@ -20,6 +20,8 @@
 #include <machine/machine_routines.h>
 #include <pexpert/pexpert.h>
 #include <sys/board/input.h>
+#include <sys/errno.h>
+#include <sys/sysctl.h>
 #include <sys/systm.h>
 #include "kernel.h"
 #include "board.h"
@@ -190,6 +192,9 @@ look_window(uint8_t *buffer, const struct cp_toc_entry *entry, unsigned n)
 	}
 }
 
+SYSCTL_DECL(_kern_hakios);              /* battery.c */
+static bool cp_on, cp_busy;
+
 static void
 s10_cp_thread(__unused void *argument, __unused wait_result_t result)
 {
@@ -197,7 +202,6 @@ s10_cp_thread(__unused void *argument, __unused wait_result_t result)
 	uint8_t *buffer = kalloc_data(CHUNK, Z_WAITOK);
 	unsigned n;
 
-	sleep_ms(20000);                /* 100 MB are read: not while iOS starts */
 	if (buffer != NULL) {
 		look_registers();
 		look_ranges();
@@ -206,21 +210,46 @@ s10_cp_thread(__unused void *argument, __unused wait_result_t result)
 		kfree_data(buffer, CHUNK);
 		hakios_say("s10_cp: done, nothing written, the modem not started\n");
 	}
-	thread_terminate(current_thread());
+	__sync_lock_release(&cp_busy);
 }
+
+/* On demand, not at the start: EL3 may refuse the modem's memory and restart the phone, each time it starts. */
+static int
+cp_sysctl SYSCTL_HANDLER_ARGS
+{
+	int value = 0, changed = 0;
+	int error = sysctl_io_number(req, value, sizeof(value), &value, &changed);
+	thread_t thread;
+
+	if (error != 0 || !changed) {
+		return error;
+	}
+	if (value != 1 || !cp_on) {
+		return ENOTSUP;
+	}
+	if (__sync_lock_test_and_set(&cp_busy, true)) {
+		return EBUSY;
+	}
+	if (kernel_thread_start(s10_cp_thread, NULL, &thread) != KERN_SUCCESS) {
+		__sync_lock_release(&cp_busy);
+		return ENOMEM;
+	}
+	thread_set_thread_name(thread, "s10-cp");
+	thread_deallocate(thread);
+	return 0;
+}
+SYSCTL_PROC(_kern_hakios, OID_AUTO, cp, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, 0, 0, cp_sysctl, "I",
+    "1: look at the modem, read only (boot-arg s10_cp=1)");
 
 void
 hakios_s10_cp_init(void)
 {
 	const struct hakios_board *b = hakios_board();
 	uint32_t on = 0;
-	thread_t thread;
 
 	if (!PE_parse_boot_argn("s10_cp", &on, sizeof(on)) || on == 0 || b == NULL || b->name == NULL || strcmp(b->name, "beyond1lte") != 0) {
 		return;
 	}
-	if (kernel_thread_start(s10_cp_thread, NULL, &thread) == KERN_SUCCESS) {
-		thread_set_thread_name(thread, "s10-cp");
-		thread_deallocate(thread);
-	}
+	cp_on = true;
+	hakios_say("s10_cp: s10_cp=1: sysctl kern.hakios.cp=1 looks at the modem\n");
 }

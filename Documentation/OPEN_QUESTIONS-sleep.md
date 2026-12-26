@@ -40,9 +40,26 @@
   says so. If `kern.hakios.ufs_var_loader_writes` grows, they go through the loader one by one and nothing is gained.
 - While it writes, up to 45 s, the phone does not answer the power key: the screen is black.
 
+## What boot-hw64 showed (the same, `panic_twrp=1`): the first sleep, then a restart into TWRP by itself
+
+- [M] The data volume was committed in 8065 ms: 168244 KB in 4488 writes, 20.9 MB/s. Sixteen files at once gain nothing over
+  one after the other (25 MB/s).
+- [M] The last line that left the phone is "IOCPUSleepKernel enter"; it restarted less than some 45 s later. S-Boot found
+  INFORM3 = 0x12345674, which `hakios_panic_reset()` writes: a panic, by all appearances, not a watchdog.
+- **Its text is lost, the cause is not known.** By the dumps, S-Boot goes on writing its log where the last system left the position, and
+  that lay in our ring. Since then `ramlog=` puts it back to the start at every boot (`arch/arm64/kernel/samsung_log.h`).
+- S-Boot prints which cores had power when the reset came (`CPU_SEQ_STATUS`, `PMUDBG_CL*`; in older logs, of kernels on one
+  core, the others are off there). [M] After this panic all eight had it. So no core was off and lost: either it panicked
+  before one went, or they were back, or `CPU_OFF` does not take their power (then `CPU_ON` is refused on waking, and the
+  scheduler panics a second after the wait for the core). A `CPU_OFF` that comes back is now logged.
+- Read, and nothing found that must panic: the GIC-400's way (`gic_v3_irq.c` has its own for the sleep, no GICv3 register is
+  touched), the power manager's writes against Samsung's table, the loader's entry for `CPU_ON` (in the loader's own memory,
+  which core 0 runs from), the loader's watch (the heartbeat goes on in the sleep), the clock (it stands still for every
+  processor), the root domain's watchdog (stopped before the last core, 35 s anew from the wake).
+
 ## Before that
 
-Nothing here has slept on the phone for certain. The generic part (`arch/arm64/kernel/psci_smp.c`) slept seven times in a row on
+The generic part (`arch/arm64/kernel/psci_smp.c`) slept seven times in a row on
 another phone, with a GICv3 and Qualcomm's firmware; the S10 has a GIC-400 and Samsung's.
 
 ## What happens today with the screen off (from the code; no log of ours has a minute of it)

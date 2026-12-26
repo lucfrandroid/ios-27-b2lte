@@ -417,6 +417,9 @@ psci_smp_start_cpu(int cpu)
 static void __dead2
 psci_smp_switch_off(bool system_ends)
 {
+	int64_t status;
+	char line[100];
+
 	__builtin_arm_wsr("DAIFSet", DAIFSC_ALL);
 	/* leave nothing behind that would interrupt a core that is no longer there */
 	__builtin_arm_wsr64("CNTV_CTL_EL0", CNTV_CTL_EL0_IMASKED);
@@ -428,7 +431,13 @@ psci_smp_switch_off(bool system_ends)
 	__builtin_arm_dsb(DSB_SY);
 
 	/* (the power state, "power down", which PSCI 0.1 takes -- Samsung's -- and later ones do not read) */
-	(void) psci_call(PSCI_CPU_OFF, PSCI_POWER_DOWN, 0, 0);
+	status = psci_call(PSCI_CPU_OFF, PSCI_POWER_DOWN, 0, 0);
+	if (!system_ends) {
+		/* (CPU_ON will not bring back a core that never went: the wake ends in a panic, and this says why) */
+		snprintf(line, sizeof(line), "cpu %d did NOT switch off: the firmware answers %lld (%s)", cpu_number(), status,
+		    psci_error(status));
+		psci_sleep_say(line);
+	}
 	for (;;) {
 		__builtin_arm_wfi();    /* the firmware refused: stay out of the way all the same */
 	}

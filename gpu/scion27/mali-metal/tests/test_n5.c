@@ -710,6 +710,21 @@ test_stitched_kernel(void)
       fns[i] = l[i] ? mmd_function_new_with_descriptor(l[i], visible[i], NULL, 0, NULL, 0, true) : NULL;
       CHECK(fns[i], "%s: %s", visible[i], mmd_last_error());
    }
+   /* what CoreImage reads of them (mmtest/reflect.m compares whole libraries with Metal's) */
+   static const char *const reflections[4] = {
+      NULL,
+      "0 0 0 61 0\t\t\n0 2 0 58 0\tt\t\n0 3 0 59 0\ts\t\n0 28 0 60 0\tm\t\n",
+      "0 0 0 61 0\t\t\n0 29 0 1 0\ts\tsrc\n1 0 0 58 0\tt\t\n1 0 0 59 8\ts\t\n1 0 0 60 16\tm\t\n"
+      "0 18 0 6 0\tc\t\n0 18 0 34 0\tp\t\n",
+      "0 0 0 61 0\t\t\n0 2 2 58 0\to\t\n0 18 0 6 0\tc\t\n0 18 0 34 0\tp\t\n",
+   };
+   for (unsigned i = 0; i < 4 && fns[i]; i++) {
+      char text[256], little[8];
+      const size_t n = mm_function_reflection(fns[i], text, sizeof(text));
+      CHECK(n && (!reflections[i] || !strcmp(text, reflections[i])), "%s's reflection:\n%s", visible[i], text);
+      CHECK(mm_function_reflection(fns[i], little, sizeof(little)) == n && !strncmp(little, text, 7) && !little[7],
+            "%s's reflection in 8 bytes", visible[i]);
+   }
 #define ST_HEAD "st_out(gridpos,buf0*0);return(n0);st_src(tex1,samp0,buf0@16);"
    static const struct {
       const char *text, *why; /* why: NULL: made */

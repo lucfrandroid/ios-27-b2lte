@@ -25,7 +25,7 @@ override CFLAGS += -fsanitize=$(SAN) -fno-omit-frame-pointer -fno-sanitize-recov
 override LDFLAGS += -fsanitize=$(SAN)
 endif
 
-SRC   = src/encoder.c src/frame.c src/shaders.c src/air.c src/objects.c src/fake_gpu.c src/drm_gpu.c tables/src/mmt_raster.c \
+SRC   = src/encoder.c src/frame.c src/shaders.c src/air.c src/objects.c src/reflect.c src/fake_gpu.c src/drm_gpu.c tables/src/mmt_raster.c \
         tables/src/mmt_blend.c tables/src/mmt_format.c tables/src/mmt_sampler.c tables/src/mmt_depth.c tables/src/mmt_pass.c
 TESTS = tests/main.c tests/decode.c tests/test_encoder.c tests/test_objects.c tests/test_queue.c tests/test_drm.c tests/test_replay.c tests/test_guard.c tests/test_m3.c tests/test_compute.c tests/test_n5.c tests/test_n71.c tests/test_n8.c tests/test_n9.c tests/test_n10.c tests/test_n11.c tests/test_n11_xr.c tests/test_p5.c
 GEN   = $(OUT)/gen
@@ -154,6 +154,13 @@ $(OUT)/bin/mm-scalejob: $(SCALEJOB_OBJS)
 $(OUT)/bin/mm-cachekeys: $(CACHEKEYS_OBJS)
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) $(CACHEKEYS_OBJS) $(MESA_LIBS) -lstdc++ -o $@
+
+# mm-reflect (mmtest/reflect.m, a Mac only): the reflection of a library's visible functions against Metal's own:
+# mm-reflect .../CoreImage.framework/*.metallib
+$(OUT)/bin/mm-reflect: $(CACHEKEYS_OBJS) mmtest/reflect.m
+	@mkdir -p $(dir $@)
+	$(CC) $(filter-out -std=c11,$(CFLAGS)) $(INCS) -fno-objc-arc $(LDFLAGS) mmtest/reflect.m $(filter-out %/cachekeys.o,$(CACHEKEYS_OBJS)) \
+		$(MESA_LIBS) -lstdc++ -framework Foundation -framework Metal -o $@
 
 pipelines: $(OUT)/bin/mm-pipelines
 	$(OUT)/bin/mm-pipelines builtin

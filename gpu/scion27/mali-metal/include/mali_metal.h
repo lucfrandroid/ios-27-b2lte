@@ -622,6 +622,13 @@ struct NmbLibrary;
 struct NmbFunction;
 struct NmbLibrary *mm_library_new_stitched(struct NmbDevice *, const char *const *names, const char *const *texts,
                                            uint32_t graphs, struct NmbFunction *const *functions, uint32_t count);
+/* MTLFunction's returnType and arguments, and MTLLibrary's externFunctionNames, looked up by name as the ones above. TEXT:
+ * the result's line, then each argument's, one for each member under a struct's: "DEPTH KIND ACCESS TYPE OFFSET\tNAME\t
+ * STRUCT'S NAME", KIND an MTLArgumentType, ACCESS an MTLArgumentAccess, TYPE an MTLDataType; DEPTH is 0 for the result and
+ * the arguments. Returns its length, 0 where the function has none (only visible, stitchable functions do) or it is not
+ * understood (mm_last_error says what). */
+size_t mm_function_reflection(const struct NmbFunction *, char *text, size_t size);
+bool mm_library_function_is_extern(const struct NmbLibrary *, uint32_t index);
 /* A pass whose jobs the GPU did not finish, decoded enough to say which job of which draw (always, not MM_VERBOSE's
  * dump): the chains' jobs by type and exception status, the first unfinished one and the draw it belongs to (its
  * pipeline's functions, vertex range, instances and their padded size, indices, primitive), the framebuffer and its

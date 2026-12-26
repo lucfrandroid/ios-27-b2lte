@@ -36,6 +36,8 @@
 #include "mali_metal.h"
 #include "mmt_tables.h"
 #include "mmd_abi.h"
+#include "nir_air.h"
+#include "util/ralloc.h"
 #include "ycbcr.h"
 
 #define MMD_REFUSE(...)                                                                                        \
@@ -245,6 +247,7 @@ struct NmbSampler {
 struct NmbLibrary {
    NmbDevice *device;
    struct mm_air_library *air; /* NULL: the built-in library */
+   bool *is_extern;            /* a metallib's: which of its functions are extern; NULL: none known */
 };
 
 struct NmbFunction {
@@ -3973,6 +3976,13 @@ mmd_library_new(NmbDevice *d, const void *bytes, size_t length, bool air)
          free(l);
          return NULL;
       }
+      struct air_metallib lib;
+      const char *err;
+      void *ctx = ralloc_context(NULL);
+      if (!air && air_metallib_parse(ctx, bytes, length, &lib, &err) && (l->is_extern = calloc(lib.num_functions + 1, 1)))
+         for (unsigned i = 0; i < lib.num_functions; i++)
+            l->is_extern[i] = lib.functions[i].type == 5;
+      ralloc_free(ctx);
       mm_set_call(NULL);
    }
    return l;
@@ -4013,9 +4023,17 @@ mm_library_new_stitched(NmbDevice *d, const char *const *names, const char *cons
 void
 mmd_library_release(NmbLibrary *l)
 {
-   if (l)
+   if (l) {
       mm_air_library_destroy(l->air);
+      free(l->is_extern);
+   }
    free(l);
+}
+
+bool
+mm_library_function_is_extern(const NmbLibrary *l, uint32_t index)
+{
+   return l->is_extern && index < mmd_library_function_count(l) && l->is_extern[index];
 }
 
 uint32_t

@@ -4,11 +4,14 @@
  * (beyond2lte-ios-refactor, platform/s10/kernel/B2LACPM.h and B2LCPU.cpp, BSD-2-Clause), after Samsung's acpm_ipc.c and
  * acpm_mfd.c (read as data). The microphone's supply (s10_mic.c) and the clock (s10_rtc.c) use it.
  *
- * One user at a time: the clock is read while the calendar is set, before the drivers start.
+ * The SD card's supplies (s10_sd.c) as well.
+ *
+ * One command at a time, whoever asks: hakios_s10_acpm_lock.
  */
 #ifndef HAKIOS_S10_ACPM_H
 #define HAKIOS_S10_ACPM_H
 
+#include <kern/locks.h>
 #include <machine/machine_routines.h>
 #include <stdbool.h>
 #include "s10_i2c.h"            /* s10_rd(), s10_wr() */
@@ -21,6 +24,8 @@
 #define S10_APM_PMIC_CH         2u
 #define S10_APM_INTGR0          0x08u
 #define S10_APM_INTCR1          0x20u
+
+extern lck_mtx_t hakios_s10_acpm_lock;          /* s10_rtc.c */
 
 enum { S10_PMIC_READ = 0, S10_PMIC_WRITE = 1, S10_PMIC_BULK_READ = 3 };         /* acpm_mfd.h, enum mfd_func */
 
@@ -37,7 +42,7 @@ s10_acpm_inside(uint32_t offset, uint32_t bytes)
 }
 
 static inline bool
-s10_acpm_open(struct s10_acpm *a)
+s10_acpm_open_locked(struct s10_acpm *a)
 {
 	uint32_t channels, count, c;
 
@@ -73,13 +78,24 @@ s10_acpm_open(struct s10_acpm *a)
 	return true;
 }
 
+static inline bool
+s10_acpm_open(struct s10_acpm *a)
+{
+	bool ok;
+
+	lck_mtx_lock(&hakios_s10_acpm_lock);
+	ok = s10_acpm_open_locked(a);
+	lck_mtx_unlock(&hakios_s10_acpm_lock);
+	return ok;
+}
+
 /*
  * One command: FUNC on register REG of the PMIC's block TYPE, ARG the value written or how many are read. 0 and the
  * answer's last three words -- a register's value in answer[0]'s bits 15:8, a bulk read's bytes in answer[1] and [2] --
  * or below 0 when the APM does not answer or says no.
  */
 static inline int
-s10_acpm_pmic(struct s10_acpm *a, uint32_t type, uint32_t reg, uint32_t func, uint32_t arg, uint32_t answer[3])
+s10_acpm_pmic_locked(struct s10_acpm *a, uint32_t type, uint32_t reg, uint32_t func, uint32_t arg, uint32_t answer[3])
 {
 	uint32_t front = s10_rd(a->sram, a->tx_front), next = front + 1 == a->len ? 0 : front + 1, slot;
 	uint64_t until = now_us() + 15000;
@@ -128,6 +144,17 @@ s10_acpm_pmic(struct s10_acpm *a, uint32_t type, uint32_t reg, uint32_t func, ui
 		}
 	}
 	return -4;
+}
+
+static inline int
+s10_acpm_pmic(struct s10_acpm *a, uint32_t type, uint32_t reg, uint32_t func, uint32_t arg, uint32_t answer[3])
+{
+	int e;
+
+	lck_mtx_lock(&hakios_s10_acpm_lock);
+	e = s10_acpm_pmic_locked(a, type, reg, func, arg, answer);
+	lck_mtx_unlock(&hakios_s10_acpm_lock);
+	return e;
 }
 
 #endif /* HAKIOS_S10_ACPM_H */

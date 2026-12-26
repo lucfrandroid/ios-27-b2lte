@@ -21,6 +21,9 @@
 #include "s10_acpm.h"
 #include "s10_power_calc.h"
 
+LCK_GRP_DECLARE(hakios_s10_acpm_group, "s10-pmic");
+LCK_MTX_DECLARE(hakios_s10_acpm_lock, &hakios_s10_acpm_group);
+
 #define RTC             2u              /* the PMIC's block */
 #define RTC_SECOND      0x05u           /* ... to the year, 0x0B */
 

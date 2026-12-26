@@ -70,3 +70,87 @@ hakios_media_publish(const char *bsd_name, uint64_t bytes, uint32_t block_size, 
 	IOLog("media: %s, %llu bytes in blocks of %u (MobileGestalt's TotalDiskCapacity)\n", bsd_name, bytes, block_size);
 	return 0;
 }
+
+/*
+ * A card in the phone's slot (drivers/board/s10_sd.c), as iOS looks for an external disk: an IOBlockStorageDevice whose
+ * "Protocol Characteristics" say External, the whole card's IOMedia under it, its volume's under that. "SATA" because
+ * userfsd is started (its launchd job, iOS 27.2) for USB, PCI-Express and SATA, and for no memory card. Read only.
+ */
+extern "C" int hakios_media_publish_card(unsigned unit, uint64_t bytes, uint64_t part_start, uint64_t part_bytes, const char *content,
+    int major);
+
+class IOBlockStorageDevice : public IOService
+{
+	OSDeclareDefaultStructors(IOBlockStorageDevice);
+};
+
+OSDefineMetaClassAndStructors(IOBlockStorageDevice, IOService);
+
+static IOService *
+cardMedia(IOService *parent, unsigned unit, int major, int minor, uint64_t base, uint64_t bytes, const char *content)
+{
+	IOMedia * made = OSTypeAlloc(IOMedia);
+	char name[24];
+
+	if (made == NULL || !made->init()) {
+		OSSafeReleaseNULL(made);
+		return NULL;
+	}
+	snprintf(name, sizeof(name), "disk%u%s", unit, minor ? "s1" : "");
+	made->setName("HakiOS SD Card Media");
+	made->setProperty(kIOBSDNameKey, name);
+	made->setProperty(kIOBSDMajorKey, (unsigned long long)major, 32);
+	made->setProperty(kIOBSDMinorKey, (unsigned long long)minor, 32);
+	made->setProperty(kIOBSDUnitKey, (unsigned long long)unit, 32);
+	made->setProperty("Base", base, 64);
+	made->setProperty("Size", bytes, 64);
+	made->setProperty("Preferred Block Size", 512ULL, 64);
+	made->setProperty("Whole", minor == 0);
+	made->setProperty("Leaf", minor != 0);
+	made->setProperty("Writable", false);
+	made->setProperty("Removable", true);
+	made->setProperty("Ejectable", true);
+	made->setProperty("Open", false);
+	made->setProperty("Content", content);
+	made->setProperty("Content Hint", content);
+	if (minor != 0) {
+		made->setProperty("Partition ID", 1ULL, 32);
+	}
+	if (!made->attach(parent)) {
+		made->release();
+		return NULL;
+	}
+	made->registerService();
+	made->release();        /* (the registry holds it) */
+	return made;
+}
+
+int
+hakios_media_publish_card(unsigned unit, uint64_t bytes, uint64_t part_start, uint64_t part_bytes, const char *content, int major)
+{
+	IOBlockStorageDevice * device = OSTypeAlloc(IOBlockStorageDevice);
+	OSDictionary * protocol = OSDictionary::withCapacity(2);
+	const OSString * kind = OSString::withCString("SATA"), * place = OSString::withCString("External");
+	IOService * platform = IOService::getPlatform(), * whole = NULL;
+	int error = ENOMEM;
+
+	if (device != NULL && protocol != NULL && kind != NULL && place != NULL && platform != NULL && device->init()) {
+		protocol->setObject("Physical Interconnect", kind);
+		protocol->setObject("Physical Interconnect Location", place);
+		device->setName("HakiOS SD Card");
+		device->setProperty("Protocol Characteristics", protocol);
+		device->setProperty("Physical Interconnect Location", "External");
+		device->setProperty("removable", true);
+		error = ENXIO;
+		if (device->attach(platform)) {
+			device->registerService();
+			whole = cardMedia(device, unit, major, 0, 0, bytes, "FDisk_partition_scheme");
+			error = whole != NULL && cardMedia(whole, unit, major, 1, part_start, part_bytes, content) != NULL ? 0 : ENXIO;
+		}
+	}
+	OSSafeReleaseNULL(kind);
+	OSSafeReleaseNULL(place);
+	OSSafeReleaseNULL(protocol);
+	OSSafeReleaseNULL(device);      /* (the registry holds it) */
+	return error;
+}

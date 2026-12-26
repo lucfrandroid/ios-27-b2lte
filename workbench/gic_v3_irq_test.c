@@ -89,7 +89,7 @@ written_at_all(const char *name)
 #define os_atomic_store(pointer, value, order)  __atomic_store_n((pointer), (value), __ATOMIC_SEQ_CST)
 #define os_atomic_dec(pointer, order)           __sync_sub_and_fetch((pointer), 1)
 
-static int this_cpu = 1;
+static int this_cpu = 1, boot_cpu_id;
 #define cpu_number()                            this_cpu
 static struct { uint64_t cpu_decrementer; uint32_t cpu_phys_id; } cpu_data;
 #define getCpuDatap()                           (&cpu_data)
@@ -344,6 +344,34 @@ distributor_too_small(void)
 	CHECK(gicd_base == 0, "nothing mapped");
 }
 
+/*
+ * GICv2 (a GIC-400): an interrupt a driver has on a core that goes for the system's sleep is the boot processor's until
+ * that core is back; the others stay where they are.
+ */
+static void
+v2_lends_to_the_boot_core(void)
+{
+	static uint8_t distributor[0x1000] __attribute__((aligned(16))), interface[0x2000] __attribute__((aligned(16)));
+
+	gic_v2 = true;
+	gicd_base = (vm_offset_t)distributor;
+	gicc_base = (vm_offset_t)interface;
+	gic_v2_target[0] = 0x80;
+	gic_v2_target[1] = 0x10;
+	gic_spi[0].intid = 70;
+	gic_spi[1].intid = 71;
+	distributor[GICD_ITARGETSR(70)] = 0x10;
+	distributor[GICD_ITARGETSR(71)] = 0x80;
+	gic_cpu_up[1] = true;
+	gic_v3_irq_cpu_shutdown();
+	CHECK(distributor[GICD_ITARGETSR(70)] == 0x80 && distributor[GICD_ITARGETSR(71)] == 0x80, "both the boot processor's");
+	distributor[GICD_ITARGETSR(0)] = 0x10;          /* (what core 1 reads of itself) */
+	gic_v2_cpu_init(1);
+	CHECK(distributor[GICD_ITARGETSR(70)] == 0x10 && distributor[GICD_ITARGETSR(71)] == 0x80, "0x%x 0x%x",
+	    distributor[GICD_ITARGETSR(70)], distributor[GICD_ITARGETSR(71)]);
+	CHECK(gic_spi[0].home == 0, "given back");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -351,6 +379,7 @@ main(int argc, char **argv)
 		{ "espi_ended", espi_ended }, { "lpi_ended", lpi_ended }, { "special_not_ended", special_not_ended },
 		{ "restart_after_shutdown", restart_after_shutdown }, { "bad_stride_refused", bad_stride_refused },
 		{ "stride_past_the_end", stride_past_the_end }, { "distributor_too_small", distributor_too_small },
+		{ "v2_lends_to_the_boot_core", v2_lends_to_the_boot_core },
 	};
 
 	if (argc < 2) {

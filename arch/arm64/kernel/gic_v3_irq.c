@@ -142,6 +142,7 @@ struct gic_spi {
 	void    *context;
 	uint32_t busy;                      /* handlers of it running now */
 	uint64_t count;
+	uint8_t  home;                      /* GICv2: the target bit of the processor it is lent from; 0: none */
 };
 static struct gic_spi gic_spi[GIC_SPI_MOST];
 static decl_simple_lock_data(, gic_spi_lock);
@@ -335,6 +336,7 @@ gic_v3_spi_attach(uint32_t intid, bool edge, void (*handler)(void *context, uint
 	slot->handler = handler;
 	slot->context = context;
 	slot->count = 0;
+	slot->home = 0;
 	os_atomic_store(&slot->intid, intid, release);
 
 	/*
@@ -493,6 +495,18 @@ gic_v3_irq_cpu_shutdown(void)
 		gic_active_iar[cpu] = 0;
 	}
 	if (gic_v2) {
+		/*
+		 * The drivers' interrupts that come to this processor go to the boot processor until it is back
+		 * (gic_v2_cpu_init()): one that comes for a core without power would be nobody's, or wake it.
+		 */
+		for (unsigned i = 0; i < GIC_SPI_MOST && cpu != boot_cpu_id; i++) {
+			volatile uint8_t *target = (volatile uint8_t *)(gicd_base + GICD_ITARGETSR(gic_spi[i].intid));
+
+			if (gic_spi[i].intid != 0 && *target == gic_v2_target[cpu]) {
+				gic_spi[i].home = gic_v2_target[cpu];
+				*target = gic_v2_target[boot_cpu_id];
+			}
+		}
 		/* (this processor's banked SGIs and PPIs, then its CPU interface off) */
 		gic_write32(gicd_base + GICD_ICENABLER(0), 0xffffffffu);
 		gic_write32(gicd_base + GICD_ICPENDR(0), 0xffffffffu);
@@ -688,6 +702,12 @@ gic_v2_cpu_init(int cpu)
 	}
 	gic_v2_target[cpu] = (uint8_t)target;
 	gic_v2_phys[cpu] = getCpuDatap()->cpu_phys_id;   /* (what cpu_signal() and psci_smp.c name it by) */
+	for (unsigned i = 0; i < GIC_SPI_MOST; i++) {
+		if (gic_spi[i].intid != 0 && gic_spi[i].home == target) {
+			*(volatile uint8_t *)(gicd_base + GICD_ITARGETSR(gic_spi[i].intid)) = (uint8_t)target;
+			gic_spi[i].home = 0;
+		}
+	}
 
 	if (ml_get_cpu_count() > 1) {
 		uint32_t sgis = (1u << GIC_SGI_SIGNAL) | (1u << GIC_SGI_STOP);

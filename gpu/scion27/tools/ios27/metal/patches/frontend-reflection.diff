@@ -1,0 +1,102 @@
+--- a/tools/ios27/metal2/NativeBridgeMetalFrontend.mm
++++ b/tools/ios27/metal2/NativeBridgeMetalFrontend.mm
+@@ -767,10 +767,30 @@
+ }
+ @property(nonatomic) NmbLibrary *handle;
+ - (void)computeLibraryHash:(const void *)bytes length:(size_t)length;
++@end
++// What a function's arguments and returnType are made of (mm_function_reflection): an argument or a struct's member, and its type.
++// Metal gives a member of a plain type and a sampler no dataTypeDescription, and neither do we.
++@interface NBReflectedType : NBObject
++@property(nonatomic) NSUInteger dataType;
++@property(nonatomic,copy) NSString *typeName;
++@property(nonatomic,strong) NSMutableArray *members;
+ @end
++@implementation NBReflectedType
++@end
++@interface NBReflectedValue : NBObject
++@property(nonatomic,copy) NSString *name;
++@property(nonatomic) NSUInteger type,access,index,dataType,offset;
++@property(nonatomic,getter=isActive) BOOL active;
++@property(nonatomic,strong) NBReflectedType *dataTypeDescription;
++@end
++@implementation NBReflectedValue
++@end
+ @interface NBFunction : NBObject {
+  @public
+  uint8_t _bitCodeHash[CC_SHA256_DIGEST_LENGTH];
++ NSArray *_arguments;
++ NBReflectedType *_returnType;
++ bool _reflected;
+ }
+ @property(nonatomic) NmbFunction *handle;
+ @property(nonatomic,copy) NSString *name;
+@@ -813,6 +833,45 @@
+ - (NSData *)bitcodeData {return nil;}
+ - (NSDictionary *)functionConstantsDictionary {return @{};}
+ - (NSArray *)vertexAttributes {return @[];}
++// Visible functions only (CoreImage reads its kernels' parameters so); nil for the others.
++- (void)reflect {
++ @synchronized(self) {
++  if(_reflected)return;
++  _reflected=true;
++  const size_t size=nmd_function_reflection?nmd_function_reflection(_handle,nullptr,0):0;
++  std::vector<char> text(size+1);
++  if(!size || nmd_function_reflection(_handle,text.data(),text.size())!=size) {
++   NBLOG(@"native-metal: no arguments for function %@ (type %lu): %@",_name,(unsigned long)_functionType,_functionType==MTLFunctionTypeVisible?lastError():@"not a visible function");
++   return;
++  }
++  NSMutableArray *arguments=[NSMutableArray array];
++  NSMutableArray<NBReflectedType *> *open=[NSMutableArray array];   // the struct each depth's members go to
++  bool result=true;   // the first line
++  for(char *line=text.data(),*next;*line;line=next) {
++   next=strchr(line,'\n');*next++=0;
++   unsigned depth,kind,access,type;unsigned long long offset;
++   char *name=strchr(line,'\t');*name++=0;char *typeName=strchr(name,'\t');*typeName++=0;
++   sscanf(line,"%u %u %u %u %llu",&depth,&kind,&access,&type,&offset);
++   NBReflectedValue *v=[NBReflectedValue new];
++   v.name=@(name);v.type=kind;v.access=access;v.dataType=type;v.offset=offset;
++   const bool described=type==MTLDataTypeStruct || type==MTLDataTypeTexture || type==MTLDataTypePointer;
++   if(described || (!depth && type!=MTLDataTypeSampler)) {
++    NBReflectedType *t=[NBReflectedType new];t.dataType=type;
++    if(type==MTLDataTypeStruct){t.typeName=@(typeName);t.members=[NSMutableArray array];}
++    v.dataTypeDescription=t;
++   }
++   [open removeObjectsInRange:NSMakeRange(depth,open.count-depth)];
++   if(depth)[open[depth-1].members addObject:v];
++   else if(result)_returnType=v.dataTypeDescription;
++   else [arguments addObject:v];
++   if(type==MTLDataTypeStruct)[open addObject:v.dataTypeDescription];
++   result=false;
++  }
++  _arguments=arguments;
++ }
++}
++- (NSArray *)arguments {[self reflect];return _arguments;}
++- (id)returnType {[self reflect];return _returnType;}
+ - (NSArray *)stageInputAttributes {return @[];}
+ - (NSInteger)patchControlPointCount {return 0;}
+ - (MTLPatchType)patchType {return MTLPatchTypeNone;}
+@@ -973,12 +1032,21 @@
+  (void)archive;
+  [self newFunctionWithDescriptor:d completionHandler:handler];
+ }
+-- (NSArray<NSString *> *)functionNames {
++- (NSArray<NSString *> *)namesOfExterns:(bool)externs {
+  NSMutableArray *names=[NSMutableArray array];
+  for(uint32_t i=0,n=nmb_library_function_count(_handle);i<n;i++) {
++  if(nmd_library_function_is_extern && nmd_library_function_is_extern(_handle,i)!=externs)continue;
+   char name[256];nmb_library_function_name(_handle,i,name,sizeof name);[names addObject:[NSString stringWithUTF8String:name]];
+  }
+  return names;
++}
++- (NSArray<NSString *> *)functionNames {return [self namesOfExterns:false];}
++- (NSArray<NSString *> *)externFunctionNames {return nmd_library_function_is_extern?[self namesOfExterns:true]:@[];}
++// CoreImage's older kernels (extern "C", lowered parameters), linked by newLibraryWithImageFilterFunctionsSPI:, which is not here
++// either: none is made, so CoreImage has no kernel rather than one that cannot be drawn.
++- (id<MTLFunction>)newExternFunctionWithName:(NSString *)name {
++ NBLOG(@"native-metal: refused: extern function %@: not supported",name);
++ return nil;
+ }
+ - (id<MTLFunction>)newFunctionWithName:(NSString *)name {
+  const uint64_t functionBegan=nowUs();

@@ -330,6 +330,8 @@ NmbLibrary *(*nmd_library_new_stitched)(NmbDevice *, const char *const *, const 
                                         uint32_t);
 bool (*nmd_render_draw_indirect)(NmbEncoder *, uint64_t, NmbBuffer *, uint64_t, uint64_t, NmbBuffer *, uint64_t);
 bool (*nmd_compute_dispatch_indirect)(NmbEncoder *, NmbBuffer *, uint64_t, const uint64_t[3]);
+size_t (*nmd_function_reflection)(const NmbFunction *, char *, size_t);
+bool (*nmd_library_function_is_extern)(const NmbLibrary *, uint32_t);
 
 int
 nmd_native(void)
@@ -473,6 +475,8 @@ nmd_device_open(const char *loader, const char *cache)
                                         uint64_t))dlsym(h, "mm_render_draw_indirect");
    nmd_compute_dispatch_indirect = (bool (*)(NmbEncoder *, NmbBuffer *, uint64_t, const uint64_t[3]))dlsym(
       h, "mm_compute_dispatch_indirect");
+   nmd_function_reflection = (size_t (*)(const NmbFunction *, char *, size_t))dlsym(h, "mm_function_reflection");
+   nmd_library_function_is_extern = (bool (*)(const NmbLibrary *, uint32_t))dlsym(h, "mm_library_function_is_extern");
    /* N10: mali-metal's must-say lines (its hang report) to our log; a library from before N10 has no such hook */
    void (*log_hook)(void (*)(const char *)) = (void (*)(void (*)(const char *)))dlsym(h, "mm_set_log_hook");
    if (log_hook)
@@ -544,7 +548,10 @@ def main():
                 "/* The same of mm_render_draw_indirect and mm_compute_dispatch_indirect. */\n"
                 "extern bool (*nmd_render_draw_indirect)(NmbEncoder *, uint64_t, NmbBuffer *, uint64_t, uint64_t, NmbBuffer *,\n"
                 "                                        uint64_t);\n"
-                "extern bool (*nmd_compute_dispatch_indirect)(NmbEncoder *, NmbBuffer *, uint64_t, const uint64_t[3]);\n")
+                "extern bool (*nmd_compute_dispatch_indirect)(NmbEncoder *, NmbBuffer *, uint64_t, const uint64_t[3]);\n"
+                "/* The same of mm_function_reflection and mm_library_function_is_extern. */\n"
+                "extern size_t (*nmd_function_reflection)(const NmbFunction *, char *, size_t);\n"
+                "extern bool (*nmd_library_function_is_extern)(const NmbLibrary *, uint32_t);\n")
         h.write("#ifdef __cplusplus\n}\n#endif\n")
         h.write("#ifndef NMD_NO_MACROS\n")
         for _, name, _ in protos:

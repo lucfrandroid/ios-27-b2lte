@@ -1,11 +1,13 @@
 /*
- * The Galaxy S10's (beyond1lte) ambient light sensor, a TMD4910 under the panel, for the automatic brightness
- * (board/backlight.c) and Darwin's light service (userland/userland/src/inject.c).
+ * The Galaxy S10's (beyond1lte) sensor hub: the ambient light sensor, a TMD4910 under the panel, for the automatic
+ * brightness (board/backlight.c), and the accelerometer, gyroscope (LSM6DSO), compass (AK0991x) and proximity sensor.
+ * Their samples go the way of the other boards' (board/ssc.c, sys/board/motion.h) to Darwin's services, the
+ * orientation among them (userland/userland/src/inject.c).
  *
  * It sits behind the sensor hub, the MCU inside the Broadcom BCM4775 GNSS chip ("ssp,BCM4773"), which the processor
  * reaches over one SPI bus and four pins. On Android a program (lhd) powers it, loads its firmware through the chip's ROM
- * and carries Samsung's sensor protocol; here this file does. The other sensors of the hub (motion, compass, pressure,
- * proximity) are not started.
+ * and carries Samsung's sensor protocol; here this file does. The hub turns the chips' axes into Android's itself, told
+ * their places (ACC_POSITION, MAG_POSITION).
  *
  * Ported from Jesvi-iOS's xnu/files/bsd/dev/redwood_ssp.c and redwood_exynos_spi.c (Galaxy S20, APSL-2.0), themselves
  * from Scion's drivers/input/ssp (Galaxy S9, where it runs). The S10's numbers are from the phone's live device tree and
@@ -26,7 +28,8 @@
  * Boot-args:
  *   s10_ssp=N   0 (default) nothing read or written; 1 the clocks and pins read, nothing written; 2 the hub powered, its ROM asked
  *               its version, then standby; 3 its firmware (the phone's own fw/bcm_sensorhub_s10.bin, made by
- *               device/samsung/beyond1lte/shubfw.py) and the light sensor, for the automatic brightness
+ *               device/samsung/beyond1lte/shubfw.py) and the light sensor, for the automatic brightness;
+ *               4 the motion sensors as well, for the screen's rotation; 5 the proximity sensor too
  */
 #include <kern/clock.h>
 #include <kern/thread.h>
@@ -42,10 +45,10 @@
 #include "time.h"
 #include "s10_i2c.h"            /* s10_rd(), s10_wr(), the blocks' addresses */
 #include "s10_shub.h"
+#include <sys/board/motion.h>
 
 extern const uint8_t *hakios_image_file(const char *dir, const char *name, uint64_t *size, int *disk_out);     /* board/image.c */
 extern void hakios_als_report(uint32_t millilux, const char *source);   /* board/backlight.c */
-extern void hakios_motion_light(uint32_t lux_float_bits);               /* board/ssc.c */
 extern void HakiosLightSensorReady(void);                               /* iokit/Kernel/MiniIOHIDResource.cpp */
 extern volatile uint32_t hakios_s10_aor;                                /* board/s10_backlight.c; 0: not known */
 extern int kernel_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp, size_t newlen);
@@ -95,6 +98,8 @@ static const uint16_t cmu_gates[] = { 0x2080, 0x2108, 0x210c };
 #define PATCH_ENTRY     0x00800161u     /* the patch's PatchAddress */
 #define PATCH_FILE      "bcm_sensorhub_s10.bin"
 #define LIGHT_MS        250u
+#define MOTION_MS       20u
+#define PROXIMITY_MS    200u
 #define PANEL_VTOTAL    3064u           /* Samsung's brightness table of this panel */
 
 static volatile uint8_t *spi, *usi, *cmu, *cmu_top, *peric0, *peric1, *alive;
@@ -567,8 +572,19 @@ load_firmware(void)
 
 /* ---- Samsung's sensor protocol -------------------------------------------------------------------------------- */
 
+/* what the hub's sensors are to sys/board/motion.h, in the order they are started */
+static const struct { uint8_t id, motion, from_step; uint32_t ms; const char *name; } sensors[] = {
+	{ SSP_LIGHT, HAKIOS_MOTION_LIGHT, 3, LIGHT_MS, "light" },
+	{ SSP_ACCEL, HAKIOS_MOTION_ACCEL, 4, MOTION_MS, "accelerometer" },
+	{ SSP_GYRO, HAKIOS_MOTION_GYRO, 4, MOTION_MS, "gyroscope" },
+	{ SSP_MAG, HAKIOS_MOTION_MAG, 4, MOTION_MS, "compass" },
+	{ SSP_PROXIMITY, HAKIOS_MOTION_PROXIMITY, 5, PROXIMITY_MS, "proximity" },
+};
+#define SENSORS (sizeof(sensors) / sizeof(sensors[0]))
+
 static struct {
 	uint32_t init_done, light, bad_frames;
+	uint32_t found, accel_range;            /* a bit per sensor of the hub's; g */
 	bool answered;
 	uint16_t answer_opts;
 	uint8_t answer[16];
@@ -576,12 +592,63 @@ static struct {
 } ssp;
 
 static void
+on_motion(const struct shub_sample *s)
+{
+	static uint32_t said[SENSORS];
+	int32_t raw[3] = { 0, 0, 0 }, accuracy = 3;
+	uint32_t num, v[3];
+	uint64_t den;
+	unsigned k = 0;
+
+	while (k < SENSORS && sensors[k].id != s->sensor) {
+		k++;
+	}
+	if (k == SENSORS) {
+		return;
+	}
+	for (int i = 0; i < 3; i++) {
+		raw[i] = s->sensor == SSP_GYRO ? (int32_t)shub_le32(s->data + 4 * i) :
+		    s->sensor != SSP_PROXIMITY ? (int16_t)shub_le16(s->data + 2 * i) :
+		    i == 0 ? s->data[0] : i == 1 ? shub_le16(s->data + 1) : 0;
+	}
+	if (said[k]++ < 3) {
+		hakios_say("s10_ssp: %s %d %d %d\n", sensors[k].name, raw[0], raw[1], raw[2]);
+	}
+	switch (s->sensor) {
+	case SSP_ACCEL:                         /* 32768 is the range, to m/s2 */
+		num = ssp.accel_range * 980665;
+		den = 32768ull * 100000;
+		break;
+	case SSP_GYRO:                          /* 16400 to a degree a second, as Scion inferred on the S9: not checked by a turn */
+		num = 10642;
+		den = 10000000000ull;
+		break;
+	case SSP_MAG:                           /* 0.015 microtesla, inferred there too */
+		num = 15;
+		den = 1000;
+		accuracy = s->data[6];
+		break;
+	default:
+		v[0] = raw[0] != 0;
+		v[1] = (uint32_t)raw[1];
+		v[2] = 0;
+		hakios_motion_sample(HAKIOS_MOTION_PROXIMITY, v, accuracy);
+		return;
+	}
+	for (int i = 0; i < 3; i++) {
+		v[i] = shub_float_scaled(raw[i], num, den);
+	}
+	hakios_motion_sample(sensors[k].motion, v, accuracy);
+}
+
+static void
 on_sample(__unused void *ctx, const struct shub_sample *s)
 {
 	static bool published;
-	uint32_t lux;
+	uint32_t lux, v[3] = { 0, 0, 0 };
 
 	if (s->sensor != SSP_LIGHT) {
+		on_motion(s);
 		return;
 	}
 	lux = shub_le32(s->data);
@@ -597,7 +664,8 @@ on_sample(__unused void *ctx, const struct shub_sample *s)
 		HakiosLightSensorReady();
 	}
 	hakios_als_report(lux * 1000, "tmd4910");
-	hakios_motion_light(shub_float_bits(lux));
+	v[0] = shub_float_bits(lux);
+	hakios_motion_sample(HAKIOS_MOTION_LIGHT, v, 3);
 }
 
 static void
@@ -668,9 +736,9 @@ ssp_cmd(uint8_t cmd, uint16_t type, uint8_t *buf, uint16_t len)
 	return ssp_send(buf, len);
 }
 
-/* Samsung's initialize_mcu(), what the light sensor needs of it */
+/* Samsung's initialize_mcu(), what these sensors need of it */
 static bool
-ssp_init(void)
+ssp_init(uint32_t steps)
 {
 	uint8_t b[16] = { 0 };
 	uint32_t revision;
@@ -704,15 +772,22 @@ ssp_init(void)
 	revision = shub_le32(b + 8);
 	hakios_say("s10_ssp: firmware revision %u, sensors %08x%08x: %s light sensor\n", revision, shub_le32(b + 4), shub_le32(b),
 	    (shub_le32(b) >> SSP_LIGHT) & 1 ? "a" : "NO");
-	return (shub_le32(b) >> SSP_LIGHT) & 1;
+	ssp.found = shub_le32(b);
+	if (steps >= 4) {
+		b[0] = 0;
+		(void)ssp_cmd(SSP_GET_ACCEL_RANGE, SSP_AP2HUB_READ, b, 1);
+		ssp.accel_range = b[0] == 2 || b[0] == 4 || b[0] == 16 ? b[0] : 8;
+		hakios_say("s10_ssp: the accelerometer's range: %u g (the hub says %u)\n", ssp.accel_range, b[0]);
+	}
+	return (ssp.found >> SSP_LIGHT) & 1;
 }
 
 static bool
-light(bool on)
+sensor(unsigned k, bool on)
 {
-	uint8_t b[10] = { SSP_LIGHT };          /* the sensor, its period, no batching, no flags */
+	uint8_t b[10] = { sensors[k].id };      /* the sensor, its period, no batching, no flags */
 
-	shub_put32(b + 1, LIGHT_MS);
+	shub_put32(b + 1, sensors[k].ms);
 	return ssp_cmd(on ? SSP_SENSOR_ADD : SSP_SENSOR_REMOVE, SSP_AP2HUB_WRITE, b, on ? 10 : 5);
 }
 
@@ -729,12 +804,26 @@ standby(const char *why)
 	hakios_say("s10_ssp: the hub in standby: %s\n", why);
 }
 
-/* the sensor on while the display is; the panel's light told as it changes. Returns only on trouble. */
-static void
-follow(void)
+/* which of sensors[] are to run: with the display on the light and what Darwin asks for, with it off the proximity alone (a call) */
+static uint32_t
+wanted_sensors(uint32_t steps, bool display)
 {
-	uint32_t told_aor = 0, failures = 0;
-	bool on = false;
+	uint32_t asked = hakios_motion_wanted() | 1u << HAKIOS_MOTION_LIGHT, want = 0;
+
+	for (unsigned k = 0; k < SENSORS; k++) {
+		if (steps >= sensors[k].from_step && (ssp.found >> sensors[k].id & 1) && (asked >> sensors[k].motion & 1) &&
+		    (display || sensors[k].id == SSP_PROXIMITY)) {
+			want |= 1u << k;
+		}
+	}
+	return want;
+}
+
+/* the sensors started and stopped as they are wanted; the panel's light told as it changes. Returns only on trouble. */
+static void
+follow(uint32_t steps)
+{
+	uint32_t told_aor = 0, failures = 0, on = 0;
 
 	while (failures < 5) {
 		uint32_t power = 1, aor = hakios_s10_aor, before = spi_errors;
@@ -742,10 +831,14 @@ follow(void)
 		bool ok = true;
 
 		(void)kernel_sysctlbyname("hw.backlight.power", &power, &size, NULL, 0);
-		if (on != (power != 0)) {
-			ok = light(!on);
-			on = ok ? !on : on;
-		} else if (on && aor != 0 && aor != told_aor) {
+		uint32_t change = on ^ wanted_sensors(steps, power != 0), look;
+
+		if (change != 0) {
+			unsigned k = (unsigned)__builtin_ctz(change);
+
+			ok = sensor(k, !(on >> k & 1));
+			on ^= ok ? 1u << k : 0;
+		} else if ((on & 1) && aor != 0 && aor != told_aor) {
 			uint8_t b[8];
 
 			shub_put32(b, shub_panel_brightness(aor, PANEL_VTOTAL));
@@ -753,8 +846,9 @@ follow(void)
 			ok = ssp_cmd(SSP_PANEL_INFORMATION, SSP_AP2HUB_WRITE, b, 8);
 			told_aor = ok ? aor : told_aor;
 		}
-		/* shortcut: HOST_REQ polled ten times a second; its interrupt (gpa1-7) once more sensors need it sooner */
-		pump(power != 0 ? 100 : 500, NULL, power != 0 ? 100000 : 500000);
+		/* shortcut: HOST_REQ polled, every 10 ms for the motion sensors; its interrupt (gpa1-7) if that shows in the battery */
+		look = on & ~1u ? 10 : power != 0 ? 100 : 500;
+		pump(MAX(look, 100), NULL, look * 1000);
 		failures = ok && spi_errors == before ? 0 : failures + 1;
 	}
 }
@@ -792,10 +886,10 @@ s10_ssp_thread(void *argument, __unused wait_result_t result)
 		standby("its ROM does not answer");
 	} else if (steps < 3) {
 		standby("s10_ssp=2 ends here");
-	} else if (!load_firmware() || !ssp_init()) {
+	} else if (!load_firmware() || !ssp_init(steps)) {
 		standby("it did not start; the brightness stays by hand");
 	} else {
-		follow();
+		follow(steps);
 		standby("it stopped answering; the brightness stays where it is");
 	}
 }

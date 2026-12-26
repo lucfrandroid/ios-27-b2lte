@@ -76,6 +76,9 @@ struct hakios_qrtr_ops;
 void hakios_ssc_dsp_up(const struct hakios_qrtr_ops *transport);
 /* Before the DSP goes: the streams stopped and the port given back. */
 void hakios_ssc_dsp_down(void);
+/* A sensor hub that is not Qualcomm's (board/s10_ssp.c): a sample of sensor s, and the sensors that are to stream. */
+void hakios_motion_sample(unsigned s, const uint32_t v[3], int32_t accuracy);
+uint32_t hakios_motion_wanted(void);
 /* The sensors' domain on the audio DSP served its files over FastRPC (board/fastrpc.c, boot-arg sensors=1). */
 void hakios_fastrpc_dsp_up(void);
 void hakios_fastrpc_dsp_down(void);

@@ -1526,7 +1526,8 @@ ssc_motion_start(IOHIDEventSystemClientRef client)
 	if (sysctlbyname("kern.bootargs", arguments, &size, NULL, 0) != 0) {
 		return;
 	}
-	if (strstr(arguments, "sensors=1") == NULL) {
+	/* (s10_ssp=4 and 5: the Galaxy S10's hub gives them all, bsd/dev/board/s10_ssp.c) */
+	if (strstr(arguments, "sensors=1") == NULL && strstr(arguments, "s10_ssp=4") == NULL && strstr(arguments, "s10_ssp=5") == NULL) {
 		if (strstr(arguments, "s10_ssp=3") != NULL) {
 			make_light(client);
 			say("hakios: motion: light sensor service %p, alone\n", (void *)motion.light);

@@ -127,16 +127,18 @@ keep_sample(unsigned s, uint64_t hub_time, const uint32_t v[3], int32_t accuracy
 	return count;
 }
 
-/* a reading of a light sensor that is on no hub of Qualcomm's (board/s10_ssp.c): lux, as a float's bits */
-void hakios_motion_light(uint32_t lux);
 void
-hakios_motion_light(uint32_t lux)
+hakios_motion_sample(unsigned s, const uint32_t v[3], int32_t accuracy)
 {
-	const uint32_t v[3] = { lux, 0, 0 };
-
 	lck_mtx_lock(&ssc_lock);
-	keep_sample(HAKIOS_MOTION_LIGHT, 0, v, 3);
+	keep_sample(s, 0, v, accuracy);
 	lck_mtx_unlock(&ssc_lock);
+}
+
+uint32_t
+hakios_motion_wanted(void)
+{
+	return wanted;
 }
 
 /* A line to the loader's log (what the run's log keeps) and to the kernel's own. */

@@ -801,6 +801,25 @@ shub_float_bits(uint32_t n)
 	return (127 + e) << 23 | ((e > 23 ? n >> (e - 23) : n << (23 - e)) & 0x7fffff);
 }
 
+/* v * num / den as a float's IEEE bits, cut at 24 bits; num and den not 0, v * num under 2^63, den under 2^39 */
+static inline uint32_t
+shub_float_scaled(int32_t v, uint32_t num, uint64_t den)
+{
+	uint64_t n = (v < 0 ? -(int64_t)v : (int64_t)v) * (uint64_t)num;
+	uint32_t e = 127 + 23;
+
+	if (n == 0) {
+		return 0;
+	}
+	for (; n < den << 23; e--) {
+		n <<= 1;
+	}
+	for (; n >= den << 24; e++) {
+		den <<= 1;
+	}
+	return (v < 0 ? 1u << 31 : 0) | e << 23 | ((uint32_t)(n / den) & 0x7fffff);
+}
+
 /* the part of each frame the panel is dark, in ten-thousandths (Samsung's AOR_TO_RATIO) */
 static inline uint32_t
 shub_panel_ratio(uint32_t aor, uint32_t vtotal)

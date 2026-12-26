@@ -144,7 +144,7 @@ hakios_drivers_init(void)
 		hakios_backlight_init();  /* boot-arg backlight=N: the panel's light, hw.backlight.* */
 	}
 	hakios_s10_backlight_init();    /* boot-arg s10_backlight=1: the Galaxy S10's panel, from hw.backlight.* */
-	hakios_s10_ssp_init();         /* boot-arg s10_ssp=N: the Galaxy S10's light sensor, for hw.backlight.auto */
+	hakios_s10_ssp_init();         /* boot-arg s10_ssp=N: the Galaxy S10's light and motion sensors */
 	if (CONFIG_QCOM_THERMAL) {
 		hakios_thermal_init();  /* boot-arg thermal=N: held back when hot, hw.thermal.* */
 	}

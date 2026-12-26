@@ -190,6 +190,10 @@ keeps the modem's writes in a private copy. [R] `cellular/provisioning.md`.
 
 - iOS side: HID services on page 0xFF00: usage 3 accelerometer, 4 light, 8 proximity, 9 gyroscope. [R] `SENSORS.md`.
   HAKIOS already gives backboardd orientation and motion on other phones through `hw.sensors.*`. [V] `boot-args.md:119-122`
+- **Done:** `drivers/board/s10_ssp.c`, `s10_ssp=3` the light sensor (seen on the phone), 4 the motion sensors, 5 the proximity
+  sensor. Open: 4 and 5 have not run on the phone. The gyroscope's scale (16400 to a degree a second) and the compass's
+  (0.015 microtesla) are Scion's guesses from an S9 at rest: check them with a quarter turn and against the earth's 47
+  microtesla. The compass is not given the device tree's `ssp-mag-array`. The proximity threshold is the firmware's own.
 - **First step:** log LDO21, the pins and the SPI block's clock; then the chip's boot ROM sync and version (0x4775
   family expected) without loading anything. Next: patch load, then the hub's WHOAMI (0x55 on the S9 [R]).
 - Risk low: the patch goes to RAM. [A] Do not power the chip off if the GPS is to be used. Effort 5-8 days, medium.

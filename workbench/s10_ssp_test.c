@@ -4,7 +4,7 @@
  *   - the CRC-8 and the framing against the sample frames in Samsung's driver's comments, byte for byte;
  *   - build, escape, receive, parse: every byte value and flag, noise, truncation;
  *   - RPCs; the sensor protocol's data frames and receive buffer;
- *   - the numbers the driver makes: a whole number as a float's bits, the panel's light;
+ *   - the numbers the driver makes: a whole number and a scaled one as a float's bits, the panel's light;
  *   - with the firmware as argv[1] (device/samsung/beyond1lte/shubfw.py makes it): its writes, in order, and its
  *     reset vector.
  */
@@ -372,6 +372,21 @@ numbers(void)
 
 		memcpy(&f, &bits, sizeof(f));
 		CHECK(f == (float)whole[i]);
+	}
+	/* the motion sensors' counts: 1 g at the 8 g range, a turn of the gyroscope, the ends of a count's range */
+	static const struct { int32_t v; uint32_t num; uint64_t den; } scaled[] = {
+		{ 4096, 8 * 980665, 32768ull * 100000 }, { -4076, 8 * 980665, 32768ull * 100000 }, { 1, 2 * 980665, 32768ull * 100000 },
+		{ -32768, 16 * 980665, 32768ull * 100000 }, { 32800000, 10642, 10000000000ull }, { -1, 10642, 10000000000ull },
+		{ INT32_MIN, 10642, 10000000000ull }, { 3404, 15, 1000 }, { 0, 15, 1000 },
+	};
+	for (unsigned i = 0; i < sizeof(scaled) / sizeof(scaled[0]); i++) {
+		uint32_t bits = shub_float_scaled(scaled[i].v, scaled[i].num, scaled[i].den);
+		double want = (double)scaled[i].v * scaled[i].num / (double)scaled[i].den, off;
+		float f;
+
+		memcpy(&f, &bits, sizeof(f));
+		off = f - want;
+		CHECK((off < 0 ? -off : off) <= (want < 0 ? -want : want) / (1 << 23));
 	}
 	/* Samsung's AOR_TO_RATIO; the brightness at its ends, at two points of its table, and never backwards */
 	CHECK(shub_panel_ratio(0, 3064) == 0 && shub_panel_ratio(3064, 3064) == 10000 && shub_panel_ratio(1532, 3064) == 5000);

@@ -1,0 +1,282 @@
+/*
+ * The Galaxy S10 modem's rings, handshake and files (drivers/board/s10_cp_ipc.h, s10_cp_rfs.h) against a modem that is
+ * played here: it finds the rings only by what is written in the shared memory, as the real one must.
+ */
+#include <assert.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include "../drivers/board/s10_cp_calc.h"
+
+enum cp_block { CP_PMU, CP_BOX, CP_CFG, CP_IPC };
+
+static uint8_t *ipc, *spare;
+static uint32_t box[64], pending, told[8], tells, now;
+static bool files_wait;                 /* it does not empty the ring of its files */
+static uint8_t got[0x40000];            /* what it received on channel 245, headers off */
+static uint32_t got_n, commands;
+static char lines[20000];
+
+static uint32_t
+word(uint32_t at)
+{
+	uint32_t v;
+
+	memcpy(&v, ipc + at, 4);
+	return v;
+}
+
+static uint16_t *
+half(uint32_t at)
+{
+	return (uint16_t *)(void *)(ipc + at);
+}
+
+/* the descriptor of a channel's ring, found as the modem finds it */
+struct seen { uint16_t *rp, *wp; uint32_t addresses, sizes, count, bytes; };
+static struct seen
+find(uint16_t ch, unsigned dir)
+{
+	uint32_t n = word(0x804), index = word(0x808);
+
+	assert(word(0x800) == 1 && n == 10);
+	for (uint32_t id = 0; id < n; id++) {
+		uint32_t d = word(0x80C + (id * 2 + dir) * 8), v = word(0x80C + (id * 2 + dir) * 8 + 4);
+
+		if (*half(d) == ch) {
+			assert(*half(d + 4) == dir && *half(d + 6) == 1 && word(d + 8) == 0x81 && *half(d + 14) == id && *half(d + 18) == 0);
+			return (struct seen){ half(index + 2 * (id + n * dir * 2)), half(index + 2 * (id + n * (dir * 2 + 1))), v,
+				v + 4u * *half(d + 12), *half(d + 12), *half(d + 16) };
+		}
+	}
+	abort();
+}
+
+static void
+say(uint16_t ch, uint8_t first, const void *data, uint32_t n, uint32_t length)
+{
+	struct seen s = find(ch, 1);
+	uint8_t *to = ipc + word(s.addresses + *s.wp * 4u);
+
+	assert((*s.wp + 1u) % s.count != *s.rp && n + 4 <= s.bytes);
+	to[0] = first;
+	to[1] = (uint8_t)ch;
+	to[2] = (uint8_t)length;
+	to[3] = (uint8_t)(length >> 8);
+	memcpy(to + 4, data, n);
+	*s.wp = (uint16_t)((*s.wp + 1u) % s.count);
+}
+
+static void
+modem_says(uint32_t message)
+{
+	box[1] = message;
+	pending |= 1u << 16;
+}
+
+static uint32_t
+cp_rd(enum cp_block b, uint32_t offset)
+{
+	assert(b == CP_BOX);
+	return offset == 0x14 ? pending : box[(offset - 0x80) / 4];
+}
+
+static void
+cp_wr(enum cp_block b, uint32_t offset, uint32_t value)
+{
+	assert(b == CP_BOX && (offset == 0x0C || offset == 0x1C || offset == 0x80));
+	if (offset == 0x0C) {
+		pending &= ~value;
+	} else if (offset == 0x1C) {
+		assert(value == 1);
+		if (box[0] != 0x81) {
+			assert(tells < 8);
+			told[tells++] = box[0];
+		}
+	} else {
+		/* nothing else may ever be said */
+		assert(value == 0x81 || value == 0xCD || value == 0xC2);
+		box[0] = value;
+	}
+}
+
+static uint64_t
+cp_smc(uint64_t function, uint64_t a, uint64_t b, uint64_t c)
+{
+	(void)function, (void)a, (void)b, (void)c;
+	abort();
+}
+
+static bool
+cp_given_up(void)
+{
+	return false;
+}
+
+static void
+cp_say(const char *format, ...)
+{
+	size_t used = strlen(lines);
+	va_list list;
+
+	va_start(list, format);
+	vsnprintf(lines + used, sizeof(lines) - used, format, list);
+	va_end(list);
+}
+
+static void script(uint32_t t);
+static void
+cp_wait_ms(uint32_t ms)
+{
+	(void)ms;
+	now++;
+	if (word(0x804) != 0 && !files_wait) {
+		struct seen s = find(245, 0);
+
+		while (*s.rp != *s.wp) {
+			const uint8_t *f = ipc + word(s.addresses + *s.rp * 4u);
+			uint32_t n = f[2] | (uint32_t)f[3] << 8;
+
+			assert(f[0] == 0xF8 && f[1] == 245 && n > 4 && n <= 2048 && n == word(s.sizes + *s.rp * 4u));
+			memcpy(got + got_n, f + 4, n - 4);
+			got_n += n - 4;
+			*s.rp = (uint16_t)((*s.rp + 1u) % s.count);
+		}
+	}
+	script(now);
+}
+
+#include "../drivers/board/s10_cp_start.h"
+#include "../drivers/board/s10_cp_ipc.h"
+
+static struct cp_link l;
+static struct cp_files files;
+
+static uint32_t
+request(uint8_t *q, uint8_t command, uint32_t at, uint32_t bytes, const uint8_t *data)
+{
+	uint32_t n = 14 + (data != NULL ? bytes : 0);
+
+	cp_put(q, n);
+	q[4] = command;
+	q[5] = (uint8_t)++commands;
+	cp_put(q + 6, at);
+	cp_put(q + 10, bytes);
+	if (data != NULL) {
+		memcpy(q + 14, data, bytes);
+	}
+	return n;
+}
+
+static uint8_t settings[40000];
+
+static void
+script(uint32_t t)
+{
+	static uint8_t q[50000];
+	/* {length, 1, 0, group, index, type, contents}: contents that must not be in the log */
+	static const uint8_t message[] = { 11, 0, 1, 0, 0x0A, 2, 2, 'S', 'E', 'C', 'R' };
+	uint32_t n = 0;
+
+	switch (t) {
+	case 5:
+		modem_says(0xC1);
+		break;
+	case 10:
+		assert(tells == 1 && told[0] == 0xCD);
+		modem_says(0xC8);
+		break;
+	case 15:
+		assert(tells == 2 && told[1] == 0xC2 && word(0) == 0xAA && word(4) == 1 && word(8) == 0);
+		say(235, 0xF8, message, sizeof(message), sizeof(message) + 4);
+		say(235, 0xF8, message, sizeof(message), 0xFFFF);       /* longer than its buffer */
+		say(235, 0x12, message, sizeof(message), sizeof(message) + 4);
+		say(236, 0xF8, "\xFF\xFF......", 8, 12);                 /* longer than its frame */
+		say(28, 0xF8, "its own log", 11, 15);
+		break;
+	case 20:                /* settings written, in frames cut anywhere, then read, then more than was written, then a file */
+		n = request(q, NV_WRITE, 0x80000, sizeof(settings), settings);
+		n += request(q + n, NV_READ, 0x80010, 39000, NULL);
+		n += request(q + n, NV_READ, 0x80010, 40000, NULL);
+		n += request(q + n, NV_READ, 0xFFFFFFF0, 0x20, NULL);
+		n += request(q + n, FILE_OPEN, 0, 7, (const uint8_t *)"FLL.bin");
+		for (uint32_t at = 0; at < n; at += 1999) {
+			say(245, 0xF8, q + at, n - at < 1999 ? n - at : 1999, (n - at < 1999 ? n - at : 1999) + 4);
+		}
+		break;
+	case 200:
+		modem_says(0xC8);       /* again: answered again */
+		*find(11, 1).wp = 7;    /* seven packets */
+		*find(1, 1).wp = 9999;  /* an index that is none */
+		break;
+	case 300:
+		modem_says(0xC9);
+		break;
+	default:
+		break;
+	}
+}
+
+int
+main(void)
+{
+	enum cp_talk state;
+	const uint8_t *g = got;
+	struct seen s;
+
+	(void)cp_start, (void)cp_our_state, (void)cp_end_name, (void)cp_stop;        /* the other test's */
+	ipc = l.ipc = calloc(1, CP_IPC_BYTES);
+	spare = l.spare = malloc(CP_SPARE_BYTES);
+	memset(spare, 0xEE, CP_SPARE_BYTES);
+	files = (struct cp_files){ .nv = calloc(1, CP_NV_BYTES), .known = calloc(1, CP_NV_BYTES / 8), .in = malloc(50000),
+		.out = malloc(50000), .room = 50000 };
+	for (uint32_t i = 0; i < sizeof(settings); i++) {
+		settings[i] = (uint8_t)(i * 7 + i / 256);
+	}
+	assert(!cp_talk(&l, &files, 1000, &state) && state == TALK_UP);
+	assert(tells == 3 && told[2] == 0xC2);
+
+	/* no two buffers meet, and none leaves the memory */
+	assert(l.ring[CP_CHANNELS - 1][1].data + 1024 * 8 <= CP_IPC_BYTES);
+	s = find(235, 0);
+	assert(s.count == 16 && s.bytes == 0x1000 && s.sizes == s.addresses + 64);
+	s = find(11, 1);
+	assert(s.count == 1024 && s.bytes == 8 && *s.rp == 6);
+	/* the ring's packets go to the last 5 MB of the spare memory: 0x51100000 for the modem, and its rings are at 0x4B200000 */
+	assert(word(word(s.addresses)) + 0x4B200000u == 0x51100000 && word(word(s.addresses + 4 * 1023)) + 0x4B200000u + 2048 <= 0x51600000);
+	assert(cp_get(spare) == 0x50000100 && cp_get(spare + 4) == 8192 && cp_get(spare + 8) == 0x50100000 && cp_get(spare + 12) == 0 &&
+	    cp_get(spare + 0x100 + 8192 * 24 - 4) == 0 && spare[0x100 + 8192 * 24] == 0xEE);
+
+	/* the files */
+	assert(cp_get(g) == 15 && g[4] == NV_WRITE && g[5] == 1 && g[6] == 1 && cp_get(g + 7) == 0x80000 && cp_get(g + 11) == 40000);
+	g += 15;
+	assert(cp_get(g) == 39015 && g[4] == NV_READ && g[5] == 2 && g[6] == 1 && memcmp(g + 15, settings + 0x10, 39000) == 0);
+	g += 39015;
+	assert(cp_get(g) == 15 && g[5] == 3 && g[6] == 0 && cp_get(g + 11) == 0);
+	g += 15;
+	assert(cp_get(g) == 15 && g[5] == 4 && g[6] == 0);
+	g += 15;
+	assert(cp_get(g) == 14 && g[4] == FILE_OPEN && cp_get(g + 6) == UINT32_MAX && cp_get(g + 10) == 2);
+	assert(g + 14 == got + got_n && files.reads == 3 && files.writes == 1 && files.failed == 2);
+
+	assert(l.refused == 2 && strstr(lines, "message 0a 02 type 2, 4 bytes") != NULL);
+	assert(strstr(lines, "SECR") == NULL && strstr(lines, "FLL") == NULL && strstr(lines, "its own log") == NULL);
+
+	/* a modem that reads nothing: 15 frames, then no more, and no hang */
+	files_wait = true;
+	for (unsigned i = 0; i < 15; i++) {
+		assert(cp_send(&l, 245, settings, 2044));
+	}
+	assert(!cp_send(&l, 245, settings, 1) && !cp_send(&l, 245, settings, 2045) && !cp_send(&l, 99, settings, 1));
+	*find(245, 0).rp = 16;
+	assert(!cp_send(&l, 245, settings, 1));
+	/* a request that is too long, or shorter than itself */
+	files.have = 0;
+	cp_files_take(&files, &l, (const uint8_t *)"\xFF\xFF\xFF\x7F\x01\x01", 6);
+	assert(files.have == 0);
+	cp_files_take(&files, &l, (const uint8_t *)"\x05\0\0\0\x01\x01", 6);
+	assert(files.have == 0);
+	puts("s10_cp_ipc: good");
+	return 0;
+}

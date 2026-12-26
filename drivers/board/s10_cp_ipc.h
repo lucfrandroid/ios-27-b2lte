@@ -1,0 +1,323 @@
+/*
+ * What the Galaxy S10's processor and its modem say to each other once the modem's boot code is done: the rings in the
+ * shared memory, the handshake, and the modem's requests for files (s10_cp_rfs.h). Apart from the kernel so that a host
+ * test plays the modem (workbench/s10_cp_ipc_test.c). The file that includes this one defines the functions s10_cp_start.h
+ * names. NOTHING CALLS THIS IN THE KERNEL YET: the boot words that come first are not known for this phone.
+ *
+ * Layout and order from LOS (s10_cp_start.h): include/sbd.h, link_device_memory_sbd.c, link_device_shmem.c, sipc5.h,
+ * link_rx_pktproc.h, link_rx_zerocopy.c, mcu_ipc/shm_ipc.c; the channels from this phone's device tree (mif_pdata/iodevs).
+ * How another S5000's modem really behaves: Jesvi, tools/cellular/live-modem.c (MIT), on the Galaxy S20.
+ *
+ * What the modem writes is never trusted: every index and length is checked against our own copy of the layout, and a
+ * frame is copied out before it is read.
+ */
+#ifndef HAKIOS_S10_CP_IPC_H
+#define HAKIOS_S10_CP_IPC_H
+
+#include "s10_cp_start.h"
+
+#define BOX_CLEAR       0x0Cu           /* INTCR0. LOS regs-mcu_ipc.h */
+#define CP_IPC_BYTES    0x500000u       /* the firmware's map, .IPC */
+#define CP_SPARE_BYTES  0x1600000u      /* and .ZMC */
+#define SBD_AT          0x800u          /* DESC_RGN_OFFSET */
+#define SBD_BUFFERS     0x10000u        /* BUFF_RGN_OFFSET */
+#define SBD_MOST        32u             /* MAX_LINK_CHANNELS */
+#define CP_FRAME        0x1000u         /* the largest buffer of a ring */
+#define IPC_MAGIC       0xAAu           /* MEM_IPC_MAGIC */
+#define CP_DATA_THERE   0x81u           /* valid, MASK_SEND_DATA: the rings hold something */
+/* the spare memory: packet descriptors, packets, then the buffers of the ring of channel 11 (shm_ipc.c) */
+#define PKT_AT_CP       0x50000000u     /* where the modem sees it */
+#define PKT_RING        0x100u
+#define PKT_COUNT       8192u
+#define PKT_ONE         24u
+#define PKT_DATA        0x100000u
+#define ZERO_COPY       (CP_SPARE_BYTES - 0x500000u)
+#define ZERO_COPY_ONE   2048u
+#define ZERO_COPY_FROM  0x4E00000u      /* from the rings' start to the spare memory, as the modem sees both */
+
+enum { CP_UP, CP_DOWN };
+enum { CH_IPC0 = 235, CH_FILES = 245, CH_PACKETS = 11 };
+
+static const struct cp_channel {
+	uint16_t ch;
+	struct { uint16_t count, bytes; } ring[2];
+} cp_channels[] = {
+	{ 35, { { 16, 0x800 }, { 16, 0x800 } } }, { CH_IPC0, { { 16, 0x1000 }, { 32, 0x1000 } } },
+	{ 236, { { 16, 0x1000 }, { 32, 0x1000 } } }, { CH_FILES, { { 16, 0x800 }, { 512, 0x800 } } },
+	{ 1, { { 32, 0x800 }, { 64, 0x800 } } }, { 25, { { 16, 0x800 }, { 16, 0x800 } } },
+	{ 28, { { 16, 0x800 }, { 128, 0x800 } } }, { 244, { { 16, 0x800 }, { 32, 0x800 } } },
+	/* packets, urgent and others; the last one's buffers hold where in the spare memory a packet goes, not the packet */
+	{ 10, { { 256, 0x800 }, { 256, 0x800 } } }, { CH_PACKETS, { { 512, 0x800 }, { 1024, 8 } } },
+};
+#define CP_CHANNELS     (sizeof(cp_channels) / sizeof(cp_channels[0]))
+
+struct cp_link {
+	uint8_t *ipc, *spare;                   /* both mapped whole, not cached */
+	struct cp_ring { uint32_t rp, wp, sizes, data; } ring[CP_CHANNELS][2];  /* offsets from ipc */
+	uint32_t frames, refused;
+	uint8_t frame[CP_FRAME];
+};
+
+static inline uint16_t
+cp_half(const uint8_t *p)
+{
+	return *(const volatile uint16_t *)(const void *)p;
+}
+
+static inline void
+cp_set_half(uint8_t *p, uint32_t value)
+{
+	*(volatile uint16_t *)(void *)p = (uint16_t)value;
+}
+
+static inline void
+cp_set_word(uint8_t *p, uint32_t value)
+{
+	*(volatile uint32_t *)(void *)p = value;
+}
+
+/* init_sbd_link(), init_sbd_ipc(), and setup_zerocopy_adaptor() for the last ring. False: it does not fit */
+static bool
+cp_rings_make(struct cp_link *l)
+{
+	const uint32_t channel = SBD_AT + 12, ring = channel + SBD_MOST * 16, index = ring + SBD_MOST * 40;
+	uint32_t at = index + 8 * CP_CHANNELS, data = SBD_BUFFERS;
+
+	for (uint32_t i = SBD_AT; i < SBD_BUFFERS; i += 4) {
+		cp_set_word(l->ipc + i, 0);
+	}
+	for (unsigned id = 0; id < CP_CHANNELS; id++) {
+		for (unsigned dir = CP_UP; dir <= CP_DOWN; dir++) {
+			const uint32_t count = cp_channels[id].ring[dir].count, bytes = cp_channels[id].ring[dir].bytes;
+			struct cp_ring *r = &l->ring[id][dir];
+			uint8_t *d = l->ipc + ring + (id * 2 + dir) * 20;
+
+			if (count * 8 > SBD_BUFFERS - at || count * bytes > CP_IPC_BYTES - data) {
+				return false;
+			}
+			*r = (struct cp_ring){ index + 2 * (id + CP_CHANNELS * dir * 2), index + 2 * (id + CP_CHANNELS * (dir * 2 + 1)),
+				at + count * 4, data };
+			for (uint32_t i = 0; i < count; i++) {
+				cp_set_word(l->ipc + at + i * 4, data + i * bytes);
+			}
+			cp_set_half(d, cp_channels[id].ch);
+			cp_set_half(d + 4, dir);
+			cp_set_half(d + 6, 1);                  /* signaling */
+			cp_set_word(d + 8, CP_DATA_THERE);      /* by this message */
+			cp_set_half(d + 12, count);
+			cp_set_half(d + 14, id);
+			cp_set_half(d + 16, bytes);
+			cp_set_word(l->ipc + channel + (id * 2 + dir) * 8, ring + (id * 2 + dir) * 20);
+			cp_set_word(l->ipc + channel + (id * 2 + dir) * 8 + 4, at);
+			at += count * 8;
+			data += count * bytes;
+			if (cp_channels[id].ch == CH_PACKETS && dir == CP_DOWN) {
+				for (uint32_t i = 0; i < count; i++) {
+					cp_set_word(l->ipc + r->data + i * 8, ZERO_COPY_FROM + ZERO_COPY + i * ZERO_COPY_ONE);
+					cp_set_word(l->ipc + r->data + i * 8 + 4, 0);
+				}
+				cp_set_half(l->ipc + r->rp, count - 1);
+			}
+		}
+	}
+	cp_set_word(l->ipc + SBD_AT + 4, CP_CHANNELS);
+	cp_set_word(l->ipc + SBD_AT + 8, index);
+	cp_set_word(l->ipc + SBD_AT, 1);                /* version */
+	return true;
+}
+
+/* setup_pktproc(): the ring where the modem puts the packets it receives */
+static void
+cp_packets_make(struct cp_link *l)
+{
+	const uint32_t info[5] = { PKT_AT_CP | PKT_RING, PKT_COUNT, PKT_AT_CP | PKT_DATA, 0, 0 };
+
+	for (uint32_t i = 0; i < PKT_RING + PKT_COUNT * PKT_ONE; i += 4) {
+		cp_set_word(l->spare + i, i < sizeof(info) ? info[i / 4] : 0);
+	}
+}
+
+static void
+cp_tell(uint32_t message)
+{
+	__sync_synchronize();
+	cp_wr(CP_BOX, BOX_WORD(0), message);
+	cp_wr(CP_BOX, BOX_RAISE, 1);
+}
+
+static inline unsigned
+cp_channel_id(uint16_t ch)
+{
+	unsigned id = 0;
+
+	while (id < CP_CHANNELS && cp_channels[id].ch != ch) {
+		id++;
+	}
+	return id;
+}
+
+/* n bytes to the modem on a channel, in one frame. False: they do not fit a frame, or no room came within a second */
+static bool
+cp_send(struct cp_link *l, uint16_t ch, const uint8_t *data, uint32_t n)
+{
+	unsigned id = cp_channel_id(ch);
+
+	if (id == CP_CHANNELS || n > cp_channels[id].ring[CP_UP].bytes - 4u) {
+		return false;
+	}
+	for (unsigned ms = 0; ms < 1000 && !cp_given_up(); ms++, cp_wait_ms(1)) {
+		const struct cp_ring *r = &l->ring[id][CP_UP];
+		const uint32_t count = cp_channels[id].ring[CP_UP].count, in = cp_half(l->ipc + r->wp), out = cp_half(l->ipc + r->rp);
+		uint8_t *to = l->ipc + r->data + in * cp_channels[id].ring[CP_UP].bytes;
+
+		if (in >= count || out >= count) {
+			return false;
+		}
+		if ((in + 1) % count == out) {
+			continue;
+		}
+		to[0] = 0xF8;                           /* SIPC5, no option */
+		to[1] = (uint8_t)ch;
+		cp_set_half(to + 2, n + 4);
+		memcpy(to + 4, data, n);
+		cp_set_word(l->ipc + r->sizes + in * 4, n + 4);
+		__sync_synchronize();
+		cp_set_half(l->ipc + r->wp, (in + 1) % count);
+		cp_tell(CP_DATA_THERE);
+		return true;
+	}
+	return false;
+}
+
+/*
+ * The next frame of a channel, its header taken off, into l->frame: its bytes, 0 when there is none. One that makes no sense
+ * is counted and passed over.
+ * shortcut: a frame longer than one buffer is refused; put its parts together should the modem ever send one
+ */
+static uint32_t
+cp_receive(struct cp_link *l, unsigned id)
+{
+	const struct cp_ring *r = &l->ring[id][CP_DOWN];
+	const uint32_t count = cp_channels[id].ring[CP_DOWN].count, room = cp_channels[id].ring[CP_DOWN].bytes;
+
+	for (uint32_t most = count; most > 0; most--) {
+		uint32_t in = cp_half(l->ipc + r->wp), out = cp_half(l->ipc + r->rp), n = 0;
+
+		if (in >= count || out >= count || in == out) {
+			return 0;
+		}
+		__sync_synchronize();
+		memcpy(l->frame, l->ipc + r->data + out * room, 4);
+		/* its own length: the ring's was not reliable on the S20 */
+		n = l->frame[2] | (uint32_t)l->frame[3] << 8;
+		if (l->frame[0] == 0xF8 && l->frame[1] == (uint8_t)cp_channels[id].ch && n > 4 && n <= room) {
+			n -= 4;
+			memcpy(l->frame, l->ipc + r->data + out * room + 4, n);
+			l->frames++;
+		} else {
+			n = 0;
+			l->refused++;
+		}
+		__sync_synchronize();
+		cp_set_half(l->ipc + r->rp, (out + 1) % count);
+		if (n != 0) {
+			return n;
+		}
+	}
+	return 0;
+}
+
+/* one message of the modem's IPC 4.1: {length, its number, the number it answers, group, index, type}, then n bytes */
+struct cp_ipc {
+	uint8_t group, index, type;
+	uint32_t n;
+	const uint8_t *data;
+};
+
+static bool
+cp_ipc_read(const uint8_t *p, uint32_t n, struct cp_ipc *m)
+{
+	uint32_t length = n < 7 ? 0 : p[0] | (uint32_t)p[1] << 8;
+
+	if (length < 7 || length > n) {
+		return false;
+	}
+	*m = (struct cp_ipc){ p[4], p[5], p[6], length - 7, p + 7 };
+	return true;
+}
+
+#include "s10_cp_rfs.h"
+
+/*
+ * From the end of the boot words on, for ms at most: the handshake, then the modem's files served and its messages counted.
+ * A message's contents are never said: they may name the phone, its owner or a network. Only files are answered.
+ * *state: how far it went. True: the modem did not say that it crashed.
+ */
+enum cp_talk { TALK_NOTHING, TALK_RINGS, TALK_UP };
+
+static bool
+cp_talk(struct cp_link *l, struct cp_files *files, uint32_t ms, enum cp_talk *state)
+{
+	*state = TALK_NOTHING;
+	for (uint32_t t = 0; t < ms && !cp_given_up(); t++, cp_wait_ms(1)) {
+		if ((cp_rd(CP_BOX, BOX_PENDING) & 1u << 16) != 0) {
+			uint32_t message;
+
+			cp_wr(CP_BOX, BOX_CLEAR, 1u << 16);
+			message = cp_rd(CP_BOX, BOX_WORD(1)) & 0xFF;
+			if ((message & 0xC0) == 0xC0) {
+				cp_say("s10_cp: talk: %u ms: %x (%s)\n", t, message, cp_message_name(message));
+			}
+			if (message == 0xC7 || message == 0xC9) {
+				return false;
+			}
+			if (message == 0xC1) {                          /* cmd_init_start_handler() */
+				*state = TALK_NOTHING;
+				cp_packets_make(l);
+				if (!cp_rings_make(l)) {
+					return true;
+				}
+				files->have = 0;
+				*state = TALK_RINGS;
+				cp_tell(0xCD);
+			} else if (message == 0xC8 && *state != TALK_NOTHING) { /* cmd_phone_start_handler() */
+				if (*state == TALK_RINGS) {             /* shmem_reset_ipc_link() */
+					cp_set_word(l->ipc + 4, 0);
+					cp_set_word(l->ipc, 0);
+					for (uint32_t at = 8; at < 56; at += 4) {
+						cp_set_word(l->ipc + at, 0);
+					}
+					cp_set_word(l->ipc, IPC_MAGIC);
+					cp_set_word(l->ipc + 4, 1);
+				}
+				*state = TALK_UP;
+				cp_tell(0xC2);
+			}
+		}
+		for (unsigned id = 0; id < CP_CHANNELS && *state != TALK_NOTHING; id++) {
+			const uint16_t ch = cp_channels[id].ch;
+			const struct cp_ring *r = &l->ring[id][CP_DOWN];
+			struct cp_ipc m;
+
+			if (ch == CH_PACKETS) {
+				/* packets are dropped: their buffers are the modem's again */
+				uint32_t in = cp_half(l->ipc + r->wp), count = cp_channels[id].ring[CP_DOWN].count;
+
+				if (in < count) {
+					cp_set_half(l->ipc + r->rp, (in + count - 1) % count);
+				}
+				continue;
+			}
+			for (uint32_t n, most = cp_channels[id].ring[CP_DOWN].count; most > 0 && (n = cp_receive(l, id)) != 0; most--) {
+				if (ch == CH_FILES) {
+					cp_files_take(files, l, l->frame, n);
+				} else if ((ch == CH_IPC0 || ch == CH_IPC0 + 1) && cp_ipc_read(l->frame, n, &m)) {
+					cp_say("s10_cp: talk: %u ms: message %02x %02x type %u, %u bytes\n", t, m.group, m.index, m.type, m.n);
+				}
+			}
+		}
+	}
+	return true;
+}
+
+#endif /* HAKIOS_S10_CP_IPC_H */

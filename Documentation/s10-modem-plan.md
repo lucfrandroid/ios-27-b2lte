@@ -1,8 +1,8 @@
 # The Galaxy S10's modem: the way to mobile data
 
 Steps 1 and 2a (`s10_cp=1`, read only; `s10_cp=2`, the firmware copied into the modem's memory) have run on the phone (boot-hw61,
-boot-hw63). Steps 2b (`s10_cp=3`, the first start) and 2c (`s10_cp=4`, past its boot code) are
-written and have **not** run: the modem has never been started from here.
+boot-hw63). Step 2b (`s10_cp=3`, the first start) has run once, on boot-hw64: **the modem's
+boot code runs, and the modem switches off again**. Step 2c (`s10_cp=4`, past its boot code) is written and has **not** run.
 
 Sources: **LOS** LineageOS android_kernel_samsung_exynos9820, `drivers/misc/modem_v1`, `mcu_ipc`, `cal-if` (GPL-2.0: facts
 only, no code); **DT** the phone's own device tree; **LOG** the phone's own kernel log under Samsung's kernel; **S20** Jesvi's
@@ -95,7 +95,10 @@ Measured: EL3 lets the memory be written; MAIN at 0xF0010000 and VSS at 0xF78000
 
 It leaves BOOT and the table where S-Boot put them: the places do not meet. NV is not filled in. A restart undoes all of it.
 
-## Step 2b: `s10_cp=3`, the first start (written, not run)
+## Step 2b: `s10_cp=3`, the first start (run once on boot-hw64)
+
+Measured: EL3 finds the firmware good (answer 0); its boot state is 1 at the first look after its processor is let go; with "BOOT" in the
+shared memory it says nothing for 5 s, as expected without the boot words; off again (PMU). In that run NV's place held zeros.
 
 `sysctl kern.hakios.cp=3`, once per start of the phone. LOS paths are under `drivers/misc/modem_v1/` unless said.
 
@@ -120,8 +123,6 @@ ranges in the firmware's map are apart from ours: 0xF0000000 to 0xFD900000 with 
 0xD0000000 (LOG, `zmb_addr`). That the modem's 0x50000000 is that place is assumed from the equal sizes.
 
 Not settled by the source:
-- **What the first run can show.** The boot words below are not sent by it, so its likely best end is "its boot code runs, no
-  message": that proves the check, the start and the stop.
 - The phone's revision: Samsung reads GPIOs; here it is what S-Boot told Android on this phone (26).
 
 ## Step 2c: `s10_cp=4`, past its boot code (written, not run)
@@ -201,9 +202,9 @@ Working time of an agent and the owner's tests, if nothing blocks. These are gue
 
 | Step | What the owner sees | SIM | It transmits | Estimate |
 | --- | --- | --- | --- | --- |
-| A. `s10_cp=3`, the first start | log lines: runs, stops | no | should not, could | ready to test |
+| A. `s10_cp=3`, the first start | log lines: runs, stops | no | should not, could | **done** |
 | B. `cbd` and `libsec-ril.so` copied, read | nothing | no | no | **done** |
-| C. `s10_cp=4`: the boot words; its message INIT_START | a log line | no | should not, could | written, to be tested after A |
+| C. `s10_cp=4`: the boot words; its message INIT_START | a log line | no | should not, could | written, to be tested |
 | D. Settings given from RAM, files server, rings; INIT_END | its version, "no SIM" | no | **yes, from here on**: the S20's did by itself | 1 to 2 weeks. **Needs the owner's yes for `nv_data.bin`** |
 | E. SIM and registration | the operator is found | **yes** | yes | 3 to 7 days |
 | F. One text received | the text, in a small tool | yes | yes | 1 day if the operator delivers it this way; else later, over IMS |

@@ -596,6 +596,8 @@ struct mm_cpu_stats {
 void mm_objects_cpu_stats(struct mm_cpu_stats *out);
 /* MM_YCC_CPU=1: YCbCr textures are converted by the processors, as before the pass that does it */
 bool mm_switch_ycc_cpu(void);
+/* MM_ANISO=N (1 to 16; 1 without it): the anisotropy a sampler gets at most */
+unsigned mm_switch_aniso(void);
 /* Tests: a texture's GPU address (its memory's first byte; a view's, its texture's level 0) */
 struct NmbTexture;
 uint64_t mm_objects_texture_base(const struct NmbTexture *);

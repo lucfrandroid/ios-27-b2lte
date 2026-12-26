@@ -223,6 +223,7 @@ struct mm_switches {
    unsigned eager;
    unsigned pass_times; /* MM_PASS_TIMES=S: every S seconds, what the GPU's time went to (mm_pass_time) */
    unsigned ycc_cpu;   /* MM_YCC_CPU=1: YCbCr textures converted by the processors (mo_texture_new_ycc) */
+   unsigned aniso;     /* MM_ANISO=N: the anisotropy a sampler gets at most (1: none, mo_anisotropy) */
    unsigned full_area; /* MM_FULL_AREA=1: every fragment job over its whole target (mm_pass_end) */
    bool any;
 };

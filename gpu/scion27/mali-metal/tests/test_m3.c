@@ -291,7 +291,7 @@ test_samplers(void)
    CHECK(s && !(mm_sampler_words(*(struct mm_sampler **)s)[0] & (1u << 25)), "pixel coordinates: %s",
          mmd_last_error());
    mmd_sampler_release(s);
-   /* anisotropy is lowered to 1 on this G72 revision: the descriptor is the isotropic one */
+   /* anisotropy is lowered to 1 (mo_anisotropy): the descriptor is the isotropic one */
    struct NmbSamplerDescriptor aniso = cases[0].m;
    aniso.max_anisotropy = 8;
    s = mmd_sampler_new(dev, &aniso);

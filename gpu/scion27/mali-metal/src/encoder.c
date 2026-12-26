@@ -975,6 +975,12 @@ mm_switch_eager(void)
    return mm_sw.eager && mm_sw.pass_limit == UINT32_MAX;
 }
 
+unsigned
+mm_switch_aniso(void)
+{
+   return mm_sw.aniso;
+}
+
 bool
 mm_switch_ycc_cpu(void)
 {
@@ -1066,6 +1072,7 @@ mm_switches_init(void)
    mm_sw.pass_times = mm_env_uint("MM_PASS_TIMES", 0, 600);
    mm_sw.full_area = mm_env_uint("MM_FULL_AREA", 0, 1);
    mm_sw.ycc_cpu = mm_env_uint("MM_YCC_CPU", 0, 1);
+   mm_sw.aniso = MAX2(mm_env_uint("MM_ANISO", 1, 16), 1);
    mm_sw.any = mm_sw.skip_pipelines[0] || mm_sw.draw_limit != UINT32_MAX || mm_sw.pass_limit != UINT32_MAX ||
                mm_sw.skip_instanced || mm_sw.skip_indexed || mm_sw.skip_blend_shaders || mm_sw.skip_textured ||
                mm_sw.no_tiler;

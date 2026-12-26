@@ -299,7 +299,8 @@ test_own_samplers(void)
       if (!run)
          CHECK(tiler_sampler(f, subs, 0, w0) && tiler_sampler(f, subs, 1, w1) && !memcmp(w0, api.opaque, 32) &&
                   !memcmp(w1, own.opaque, 32) && memcmp(w0, w1, 32),
-               "the draw's samplers: 0 the API's (nearest, repeat), 1 the function's own (linear, linear mips, clamp)");
+               "the draw's samplers: 0 the API's (nearest, repeat), 1 the function's own (linear, linear mips, clamp; it asks "
+               "for an anisotropy of 8 and gets 1)");
       else {
          pan_unpack((const struct mali_sampler_packed *)w0, SAMPLER, fl);
          CHECK(tiler_sampler(f, subs, 0, w0) && tiler_sampler(f, subs, 1, w1) && memcmp(w0, api.opaque, 32) &&
@@ -754,6 +755,57 @@ mipmap_format(NmbDevice *dev, NmbQueue *q, uint64_t format, const char *name, co
    mmd_texture_release(t);
 }
 
+/* S10 Arcade's floor: a 256x256 checkerboard of 32-texel squares and its nine levels, read where the texture's
+ * descriptor sends the GPU. Squares down to one texel (level 5), then the even mean of the two colours. */
+static void
+test_mipmap_descriptor(void)
+{
+   NmbDevice *dev = mmd_device_open("fake", NULL);
+   if (!dev)
+      return;
+   struct mm_fake_gpu *f = mm_objects_fake_gpu(dev);
+   NmbQueue *q = mmd_queue_new(dev);
+   const struct NmbTextureDescriptor td = {.type = 2, .format = 70, .width = 256, .height = 256, .levels = 9, .samples = 1, .usage = 1};
+   NmbTexture *t = mmd_texture_new(dev, &td);
+   static const uint8_t colour[2][4] = {{245, 245, 245, 255}, {30, 60, 130, 255}};
+   uint8_t *px = malloc(256 * 256 * 4);
+   for (unsigned i = 0; i < 256 * 256; i++)
+      memcpy(px + 4 * i, colour[(i % 256 / 32 + i / 256 / 32) % 2], 4);
+   const uint64_t all[6] = {0, 0, 0, 256, 256, 1};
+   NmbCommandBuffer *cb = mmd_command_buffer_new(q);
+   NmbEncoder *e = mmd_blit_encoder_new(cb);
+   const bool ok = t && e && mmd_texture_replace(t, all, 0, 0, px, 1024, 0, 256 * 1024) && mmd_blit_generate_mipmaps(e, t) &&
+                   mmd_encoder_end(e) && run_cb(cb);
+   CHECK(ok, "a checkerboard's mipmaps: %s", mmd_last_error());
+   if (ok) {
+      pan_unpack(&mm_objects_texture_image(t)->texture, TEXTURE, d);
+      CHECK(d.levels == 9 && d.minimum_lod == 0 && d.maximum_lod == 8, "9 levels, LOD 0 to 8 (%u, %g to %g)", d.levels,
+            d.minimum_lod, d.maximum_lod);
+      const uint8_t *surfaces = n71_cpu(f, d.surfaces, 9 * pan_size(SURFACE_WITH_STRIDE));
+      for (unsigned l = 0; surfaces && l < 9; l++) {
+         const unsigned side = 256 >> l, square = 32 >> l;
+         pan_unpack((const struct mali_surface_with_stride_packed *)(surfaces + l * pan_size(SURFACE_WITH_STRIDE)),
+                    SURFACE_WITH_STRIDE, s);
+         const uint8_t *texels = n71_cpu(f, s.pointer, (uint64_t)s.row_stride * (side - 1) + side * 4);
+         unsigned wrong = !texels;
+         for (unsigned i = 0; texels && i < side * side; i++)
+            for (unsigned c = 0; c < 4; c++) {
+               const int v = texels[i / side * (uint64_t)s.row_stride + i % side * 4 + c];
+               const int want = square ? colour[(i % side / square + i / side / square) % 2][c]
+                                       : (colour[0][c] + colour[1][c] + 1) / 2;
+               wrong += abs(v - want) > (square ? 0 : 1);
+            }
+         CHECK(!wrong, "level %u as the GPU reads it: %u wrong", l, wrong);
+      }
+      CHECK(surfaces, "the levels' surfaces");
+   }
+   free(px);
+   mmd_command_buffer_release(cb);
+   mmd_texture_release(t);
+   mmd_queue_release(q);
+   mmd_device_release(dev);
+}
+
 static void
 test_mipmaps(void)
 {
@@ -819,6 +871,7 @@ mm_test_n71(void)
    test_archive_miss();
    test_archive_warm();
    test_mipmaps();
+   test_mipmap_descriptor();
    test_null_textures();
    test_varying_holes();
 }

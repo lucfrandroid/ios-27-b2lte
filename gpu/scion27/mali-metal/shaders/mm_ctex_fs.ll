@@ -5,19 +5,19 @@
 ;     fragment float4 mm_ctex_fs(float2 uv [[stage_in]], texture2d<float> t [[texture(0)]],
 ;                                texture2d<float> u [[texture(1)]], sampler s [[sampler(0)]])
 ;     {
-;        constexpr sampler own(address::clamp_to_edge, filter::linear, mip_filter::linear);
+;        constexpr sampler own(address::clamp_to_edge, filter::linear, mip_filter::linear, max_anisotropy(8));
 ;        return t.sample(own, uv) + u.sample(s, uv);
 ;     }
 ;
 ; The constexpr sampler is a module global holding its state word (clamp to edge on s, t and r, linear filters, linear
-; mips, compare_func never -- the header's default, 8 -- and lods [0, 65504] as halves), named in !air.sampler_states;
+; mips, an anisotropy of 8, compare_func never -- the header's default, 8 -- and lods [0, 65504] as halves), named in !air.sampler_states;
 ; the translator gives it the sampler index past the API's: 1. Hand-written, ours, MIT: only the SHAPE of the
 ; metadata is Apple's convention.
 source_filename = "mm_ctex_fs"
 target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
 target triple = "air64-apple-ios16.5.0"
 
-@__air_sampler_state = internal addrspace(2) constant i64 34901797601036873, align 8
+@__air_sampler_state = internal addrspace(2) constant i64 34901797608376905, align 8
 
 declare { <4 x float>, i8 } @air.sample_texture_2d.v4f32(ptr addrspace(1), ptr addrspace(2), <2 x float>, i1, <2 x i32>, i1, float, float, i32)
 

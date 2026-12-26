@@ -3906,10 +3906,17 @@ mmd_texture_get_bytes(const NmbTexture *t, void *bytes, uint64_t bytes_per_row, 
 
 /* ---- samplers ---------------------------------------------------------------------------------------------- */
 
+static uint32_t
+mo_anisotropy(uint64_t asked)
+{
+   const uint32_t most = mm_switch_aniso();
+   return asked < 1 ? 1 : asked > most ? most : (uint32_t)asked;
+}
+
 /* A sampler through mali-metal/tables (mmt_sampler_translate): filters, mipmaps (nearest or linear between levels,
  * the descriptor's LOD clamps), every address mode with its border colour, compare functions, pixel coordinates.
- * Anisotropy is a ceiling Metal lets a device lower: this G72 (r0p1) is below the revision Mesa's model gives
- * anisotropic filtering (min_rev_anisotropic r0p3), so it samples isotropically, as Panfrost does there.
+ * Anisotropy is a ceiling Metal lets a device lower: 1 here, for an API sampler and a function's own alike. With the 8 a
+ * constexpr sampler asked for, a floor of S10 Arcade made waves far away on the G76; MM_ANISO=8 gives it back to compare.
  * lodAverage is a quality hint for the quad's LOD; it is not honoured. */
 NmbSampler *
 mmd_sampler_new(NmbDevice *d, const struct NmbSamplerDescriptor *desc)
@@ -3920,7 +3927,7 @@ mmd_sampler_new(NmbDevice *d, const struct NmbSamplerDescriptor *desc)
    if (!desc || desc->min_filter > 2 || desc->mag_filter > 2 || desc->mip_filter > 2 || desc->compare > 7 ||
        !mmt_sampler_translate(desc->min_filter != 0, desc->mag_filter != 0, (uint32_t)desc->mip_filter,
                               (uint32_t)desc->s_address, (uint32_t)desc->t_address, (uint32_t)desc->r_address,
-                              (uint32_t)desc->compare, desc->lod_min, desc->lod_max, 0.0f, 1,
+                              (uint32_t)desc->compare, desc->lod_min, desc->lod_max, 0.0f, mo_anisotropy(desc->max_anisotropy),
                               (uint32_t)desc->border_color, desc->normalized != 0, &packed)) {
       MMD_REFUSE("mali-metal: not supported: this sampler (filters %llu/%llu, mip filter %llu, address %llu/%llu/%llu, "
                  "compare %llu, border colour %llu)", desc ? (unsigned long long)desc->min_filter : 0,
@@ -4187,7 +4194,7 @@ mo_samplers_make(NmbDevice *d, const char *call, const struct mm_air_function *f
       struct mmt_sampler_desc packed;
       const struct mm_own_sampler *o = &st[i];
       if (!mmt_sampler_translate(o->min_filter, o->mag_filter, o->mip_filter, o->address[0], o->address[1],
-                                 o->address[2], o->compare, o->lod_min, o->lod_max, 0.0f, o->max_anisotropy,
+                                 o->address[2], o->compare, o->lod_min, o->lod_max, 0.0f, mo_anisotropy(o->max_anisotropy),
                                  o->border_color, o->normalized, &packed) ||
           !(out->own[i] = mm_sampler_new_packed(d->dev, packed.opaque))) {
          MO_REFUSE(call, "mali-metal: not supported: the function's own sampler %u (filters %u/%u/%u, address "

@@ -1,7 +1,8 @@
 # The Galaxy S10's modem: the way to mobile data
 
 Steps 1 and 2a (`s10_cp=1`, read only; `s10_cp=2`, the firmware copied into the modem's memory) have run on the phone (boot-hw61,
-boot-hw63). Step 2b (`s10_cp=3`, the first start) is written and has **not** run: the modem has never been started from here.
+boot-hw63). Steps 2b (`s10_cp=3`, the first start) and 2c (`s10_cp=4`, past its boot code) are
+written and have **not** run: the modem has never been started from here.
 
 Sources: **LOS** LineageOS android_kernel_samsung_exynos9820, `drivers/misc/modem_v1`, `mcu_ipc`, `cal-if` (GPL-2.0: facts
 only, no code); **DT** the phone's own device tree; **LOG** the phone's own kernel log under Samsung's kernel; **S20** Jesvi's
@@ -100,7 +101,7 @@ It leaves BOOT and the table where S-Boot put them: the places do not meet. NV i
 
 | # | Step | From |
 | --- | --- | --- |
-| 0 | Step 2a's checks; the firmware's own map must stay in memory we know. BOOT to 0, the table to 0x8000, MAIN, VSS; NV's place cleared, so that nothing old is taken for settings | cbd's rule for places (above) |
+| 0 | Step 2a's checks; the firmware's own map must stay in memory we know. BOOT to 0, the table to 0x8000, MAIN, VSS; NV's place blank (all ones), so that nothing old is taken for settings | cbd's rule for places (above) |
 | 1 | SMC 0x82001011 (0): the crypto block's clock | `link_device_shmem.c` `shmem_security_request()` |
 | 2 | Power: CP_CTRL_S bit 3 by SMC 0x82000700 (3 reads, 4 writes), PMU + 0x3000 bit 0, wait for + 0x3004 bit 0 and + 0x3024 bit 4 | the same, which calls `cal_cp_init()` before the check on this chip; `cal-if/pmucal_cp.c`, `pmucal_cp_exynos9820.h` |
 | 3 | SMC 0x82000700 (0xF0000000, BOOT's size, MAIN's size), then (8, 0, 0) while it answers 0x100; the clock off | the same; `mcu_ipc/shm_ipc.c` `shm_get_security_param2()`, `3()` |
@@ -119,31 +120,49 @@ ranges in the firmware's map are apart from ours: 0xF0000000 to 0xFD900000 with 
 0xD0000000 (LOG, `zmb_addr`). That the modem's 0x50000000 is that place is assumed from the equal sizes.
 
 Not settled by the source:
-- **Whether it says INIT_START without more.** After step 7 Samsung's `cbd`, which is not published, exchanges words with the
-  modem's boot code on channel 215. On the S7 and in the S9's `cbd` they are 0x900D, answered 0xA00D, then 0x9F00, answered 0xAF00
-  (eighty-twenty.org, 10 September 2020; hakios-starlte's `modem-plan.md`). For the S10 they are **not known**, and not sent. So the
-  likely best end of the first run is "its boot code runs, no message": that proves the check, the start and the stop.
-- Whether it needs NV before its first message. The source does not say. A message NV_REBUILDING (0xB) exists.
-- Whether `cbd` first asks for mode 2 (re-init), as on the S7 and the S9. Left out: the memory took the firmware without it.
+- **What the first run can show.** The boot words below are not sent by it, so its likely best end is "its boot code runs, no
+  message": that proves the check, the start and the stop.
 - The phone's revision: Samsung reads GPIOs; here it is what S-Boot told Android on this phone (26).
+
+## Step 2c: `s10_cp=4`, past its boot code (written, not run)
+
+Read in this phone's own `cbd` (from its VENDOR, build of 2021-12-31): facts only, nothing copied. It knows several modems and
+none by the name "S5000". The path taken here is its "ss310" one: the one that asks EL3 for the check, which this phone's
+kernel requires; the "s5100" one never asks. The init file that names the choice was not copied, so this is **assumed**.
+
+| What was open | In `cbd` |
+| --- | --- |
+| The boot words, on channel 215 | **0x900D, answered 0xA00D; then 0x9F00, answered 0xAF00.** The same as on the S7 and S9. It waits up to 30 s for each |
+| The order | reset only if the modem was running; security request in mode 2; the sections written; security request in mode 0 with BOOT's and MAIN's sizes; MODEM_ON; BOOT_ON; DL_START; the two words; BOOT_OFF, which waits 15 s for PHONE_START |
+| Mode 2 | always asked, called "non-secure mode" in its log. We leave it out: the memory took the firmware without it |
+| Is NV needed | **It always writes one**: `nv_data.bin` from EFS, after RIL has checked it (it waits 5 s for that) or, with no such file, a new one of 0x100000 bytes, **all ones**. So a blank NV is something Samsung starts the modem with. How far the modem goes with it is not known |
+
+`sysctl kern.hakios.cp=4`, in place of 3 and like it once per start of the phone, does step 2b to its 7th line, then:
+
+1. The two words, 3 s at most for each answer. They go in the raw rings (LOS `xmit_udl()`), each in a frame of 8 bytes.
+2. On INIT_START: the packet engine's table in the spare memory, the rings, then PIF_INIT_DONE.
+3. On PHONE_START: the older rings reset. **INIT_END is not said**: after it the S20's modem turned its radio on by itself.
+4. Meanwhile, for 5 s: files answered from memory, messages counted by group, index, type and length. Then off, as in 2b.
+
+It can transmit in that time as in 2b, though nothing asks it to. Code: `drivers/board/s10_cp_ipc.h`, `s10_cp_rfs.h`; tested only
+against a modem played by `workbench/s10_cp_ipc_test.c`.
+
+**To do D, three things are missing:** `true` in place of `false` in `talk()` for INIT_END; the settings, from `nv_data.bin`, which needs the
+owner's yes; a review.
 
 ## What others have: custom ROMs, open projects
 
 **Custom ROMs** (LineageOS, TWRP) have the kernel's side in source, which is what step 2b follows. The rest, the boot words and all
 the messages, is in two closed programs of Samsung's that they copy from the stock firmware: `cbd` and `libsec-ril.so`.
 
-These are the files we need, to read facts from. A search of this Mac (the port's trees, Downloads, Spotlight) found no copy.
-They should be in the phone's own **VENDOR** partition (`/dev/block/by-name/vendor`, `sda26`), if Android's is still there:
-- `/vendor/bin/cbd`
-- `/vendor/lib64/libsec-ril.so` (and `libsec-ril-dsds.so`, `libsec-ril-impl.so` if present)
-- `/vendor/etc/init/` files that name `cbd` or `rild`: the options `cbd` is started with
-
-The paths are the S9's and are **assumed** for the S10. The partition holds no personal data. Never committed.
+They were copied, read only, from the phone's own VENDOR partition, to read facts from: `/vendor/bin/cbd` and
+`/vendor/lib64/libsec-ril.so`. That partition holds no personal data. Never committed. Still wanted: the files of
+`/vendor/etc/init/` that name `cbd`, for the options it is started with.
 
 | Project | Licence | Fits this phone? |
 | --- | --- | --- |
 | libsamsung-ipc (Replicant, postmarketOS) | LGPL-2.1 in a mirror's COPYING, but GPL-3.0-or-later in the headers read: settle it before taking any code | Message groups and numbers yes, as a guide. No S9, S10 or S20 found. The mirror read has two devices of 2010; the original site and postmarketOS' pages did not answer |
-| Jesvi (Galaxy S20) | MIT for the messages; `tools/cellular` | **The closest.** The S9's library and the S20's use the same family, "IPC 4.1"; that the S10's does too is assumed. Sizes differ between phones |
+| Jesvi (Galaxy S20) | MIT for the messages; `tools/cellular` | **The closest.** The S9's library and the S20's use the same family, "IPC 4.1"; so does the S10's (`IpcProtocol41…` in its library). Sizes differ between phones |
 | Tony Garnock-Jones' S7 scripts | not read | The boot order and words. Texts are not shown to work there |
 
 ## SMS
@@ -153,7 +172,9 @@ Yes: texts have their own message group, 04, apart from data.
 - Receiving (S20 code, MIT): the modem says `04 07`, ready, and is answered `04 07` once; a text comes as `04 02` with a plain PDU
   and is acknowledged with `04 06`, or the network sends it again. Jesvi's `sms-pdu.h` decodes it.
 - **That path never carried a text on the S20:** its operator, Jio, only delivers over IMS. The code exists, unproven.
-- Sending is `04 01`. Nobody has shown its layout for this family of modem; `libsec-ril.so` should give it.
+- Sending is `04 01`, execute. From `libsec-ril.so`, after the 7 bytes that start every message: kind of network (2 for GSM and
+  what followed it), one byte that is not settled ("more to come" is assumed), domain, length, then the service centre and the PDU.
+- That library also agrees with the S20's code on `04 02` (kind, type, 2 bytes, reference, length, PDU), on `04 06` and `04 07`.
 - Needs: SIM and registration. No data connection, no APN, no IMS where the operator still delivers texts by the network's
   own signalling (2G, 3G, or "SMS over SGs" on LTE).
 
@@ -176,13 +197,13 @@ present. None of it is documented. To answer it, a modem of that kind would have
 
 ## The quickest road
 
-Working time of an agent and the owner's tests, if nothing blocks. These are guesses; only A's code exists.
+Working time of an agent and the owner's tests, if nothing blocks. These are guesses; the code of A and C exists, and D's but for the settings.
 
 | Step | What the owner sees | SIM | It transmits | Estimate |
 | --- | --- | --- | --- | --- |
 | A. `s10_cp=3`, the first start | log lines: runs, stops | no | should not, could | ready to test |
-| B. `cbd` and `libsec-ril.so` copied, read | nothing | no | no | 1 to 3 days |
-| C. The boot words; its message INIT_START | a log line | no | should not, could | 1 to 3 days after B |
+| B. `cbd` and `libsec-ril.so` copied, read | nothing | no | no | **done** |
+| C. `s10_cp=4`: the boot words; its message INIT_START | a log line | no | should not, could | written, to be tested after A |
 | D. Settings given from RAM, files server, rings; INIT_END | its version, "no SIM" | no | **yes, from here on**: the S20's did by itself | 1 to 2 weeks. **Needs the owner's yes for `nv_data.bin`** |
 | E. SIM and registration | the operator is found | **yes** | yes | 3 to 7 days |
 | F. One text received | the text, in a small tool | yes | yes | 1 day if the operator delivers it this way; else later, over IMS |
@@ -192,15 +213,26 @@ Working time of an agent and the owner's tests, if nothing blocks. These are gue
 
 A SIM put in before E changes nothing. A SIM with its PIN turned off saves writing the PIN's entry.
 
-Can be written now, tested against a played modem: D's rings (layout in LOS `include/sbd.h`, `link_device_memory_sbd.c`) and files
-server; E's and F's message reader. The sizes wait for B.
+Sizes of whole messages in this phone's `libsec-ril.so`, the 7 bytes at their start counted (its older path; with some modems it
+sends JSON instead, and which of the two this one takes is not settled):
+
+| Message | Bytes |
+| --- | --- |
+| `01 07` execute, radio power | 9: `02 02` on, `01 00` off |
+| `0d 1d` set, mobile data on or off | 9 |
+| `0d 03` set, attach | 10 |
+| `0d 01` set, define a connection | 149 |
+| `0d 04` set, activate | 248 |
+| `0d 1b` set, data profile | 203 |
+| `0d 25` set, list of profiles | 327 |
+| `0d 09` notice, addresses | connection at 7, which are given at 8 (2 bytes), IPv4 address at 0xA, two DNS at 0xE and 0x12, MTU at 0x9F |
 
 ## Step 3: from INIT_START to an internet connection
 
 | Part | What it is | From Jesvi | Assumed work |
 | --- | --- | --- | --- |
 | Transport | Rings in 5 MB at + 0xB200000: description at + 0x800, its channels in the device tree, buffers from + 0x10000; interrupts by the mailbox (SPI 0x29) | The method and the frame format (SIPC5, MIT). **Not** its data receive path: to be compared: LOS builds the S10 with `CONFIG_CP_PKTPROC`, a packet engine like the S20's, in the spare memory (0xD0000000) | 1 to 2 weeks |
-| Modem's files | Channel 245: it reads and writes its NV | `live-modem.c`'s server, `cell-provision.c`'s read of `nv_data.bin` out of EFS (MIT): EFS read only, copy in RAM | 2 to 4 days |
+| Modem's files | Channel 245: it reads and writes its NV. The requests and answers of the S10's library are the S20's; at most 0x80000 bytes in one | `live-modem.c`'s server, `cell-provision.c`'s read of `nv_data.bin` out of EFS (MIT): EFS read only, copy in RAM | 2 to 4 days |
 | SIM | Channel 235, group 05: the modem reports the SIM itself; PIN entry is needed if the SIM has one (Jesvi has none) | Message formats | 2 to 4 days |
 | Registration | Groups 01 and 08: radio on, network, signal | `01 07` execute, `02 02` on, `01` off; notices `08 05` | 3 to 5 days |
 | Data | Group 0d: attach profile `0d 14`, attach `0d 03`, define `0d 01`, activate `0d 04`; answer `0d 09`: address, DNS, MTU | The order, and connection number 2, number 1 being the attach. **Sizes change with the firmware** (S20: 330, 142, 241 bytes): take the S10's from its own `libsec-ril.so` | 1 to 2 weeks |

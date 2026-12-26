@@ -5,7 +5,8 @@
  * wrote is answered "failed", never with made-up ones.
  *
  * The requests, {length of all, command, number, ...}, as Jesvi, tools/cellular/live-modem.c (MIT) serves them on the
- * Galaxy S20, after postmarketOS' mifmon.c. Not yet seen on this phone.
+ * Galaxy S20, after postmarketOS' mifmon.c; checked against what this phone's own libsec-ril.so does (class Nv, read as
+ * data, nothing copied). Not yet seen in use on this phone.
  */
 #ifndef HAKIOS_S10_CP_RFS_H
 #define HAKIOS_S10_CP_RFS_H
@@ -13,7 +14,8 @@
 #define CP_FILES_PART   2044u           /* in one frame of the channel */
 #define CP_NV_BYTES     0x100000u       /* the RADIO table's NV */
 
-enum { NV_READ = 1, NV_WRITE = 2, FILE_CLOSE = 6, FILE_STATE = 0x0A, FILE_MKDIR = 0x0C, FILE_STATE_2 = 0x13, FILE_OPEN = 0x11 };
+enum { NV_READ = 1, NV_WRITE = 2, FILE_CLOSE = 6, FILE_STATE = 0x0A, FILE_MKDIR = 0x0C, FILE_OPEN = 0x11, FILE_STATE_2 = 0x13,
+	NV_WRITE_ALL = 0x15 };
 
 struct cp_files {
 	uint8_t *nv, *known;                    /* CP_NV_BYTES, and a bit for each that is a setting: CP_NV_BYTES / 8 */
@@ -54,7 +56,7 @@ cp_files_answer(struct cp_files *f, struct cp_link *l, uint32_t n)
 static void
 cp_files_nv(struct cp_files *f, struct cp_link *l, uint32_t n)
 {
-	const bool write = f->in[4] == NV_WRITE;
+	const bool write = f->in[4] != NV_READ;
 	uint32_t at = n >= 14 ? cp_get(f->in + 6) : 0, bytes = n >= 14 ? cp_get(f->in + 10) : 0;
 	bool good = n >= 14 && at <= CP_NV_BYTES && bytes <= CP_NV_BYTES - at && (write ? bytes <= n - 14 : bytes <= f->room - 15);
 
@@ -75,7 +77,8 @@ cp_files_nv(struct cp_files *f, struct cp_link *l, uint32_t n)
 	f->out[6] = good;
 	cp_put(f->out + 7, at);
 	cp_put(f->out + 11, good ? bytes : 0);
-	cp_files_answer(f, l, good && !write ? 15 + bytes : 15);
+	/* the answer to "write all" has room for 16 bits of the count only */
+	cp_files_answer(f, l, f->in[4] == NV_WRITE_ALL ? 13 : good && !write ? 15 + bytes : 15);
 }
 
 static void
@@ -83,7 +86,7 @@ cp_files_request(struct cp_files *f, struct cp_link *l, uint32_t n)
 {
 	const uint8_t command = f->in[4];
 
-	if (command == NV_READ || command == NV_WRITE) {
+	if (command == NV_READ || command == NV_WRITE || command == NV_WRITE_ALL) {
 		cp_files_nv(f, l, n);
 		return;
 	}

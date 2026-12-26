@@ -34,6 +34,7 @@ enum cp_end { CP_REFUSED, CP_SILENT, CP_BOOTED, CP_MESSAGE, CP_CRASHED, CP_GIVEN
 struct cp_start {
 	uint32_t window, boot_size, main_size, state;   /* state: our word for it, cp_our_state() */
 	uint32_t message;                               /* its first message, when there is one */
+	bool words;                                     /* the boot words follow: it is not listened to before them */
 };
 
 /*
@@ -176,6 +177,9 @@ cp_start(struct cp_start *s)
 			cp_wr(CP_IPC, at, 0);
 		}
 		cp_wr(CP_IPC, 0, IPC_BOOT_MAGIC);
+		if (s->words) {
+			return CP_BOOTED;
+		}
 		if (!cp_listen(s, true, 5000)) {
 			return cp_given_up() ? CP_GIVEN_UP : CP_BOOTED;
 		}

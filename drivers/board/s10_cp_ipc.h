@@ -2,10 +2,12 @@
  * What the Galaxy S10's processor and its modem say to each other once the modem's boot code is done: the rings in the
  * shared memory, the handshake, and the modem's requests for files (s10_cp_rfs.h). Apart from the kernel so that a host
  * test plays the modem (workbench/s10_cp_ipc_test.c). The file that includes this one defines the functions s10_cp_start.h
- * names. NOTHING CALLS THIS IN THE KERNEL YET: the boot words that come first are not known for this phone.
+ * names.
  *
  * Layout and order from LOS (s10_cp_start.h): include/sbd.h, link_device_memory_sbd.c, link_device_shmem.c, sipc5.h,
  * link_rx_pktproc.h, link_rx_zerocopy.c, mcu_ipc/shm_ipc.c; the channels from this phone's device tree (mif_pdata/iodevs).
+ * The boot words, and that nothing else is said before the handshake: this phone's own cbd, its Shannon 310 path, the one for
+ * a modem in shared memory (read as data, nothing copied).
  * How another S5000's modem really behaves: Jesvi, tools/cellular/live-modem.c (MIT), on the Galaxy S20.
  *
  * What the modem writes is never trusted: every index and length is checked against our own copy of the layout, and a
@@ -31,12 +33,13 @@
 #define PKT_COUNT       8192u
 #define PKT_ONE         24u
 #define PKT_DATA        0x100000u
+#define PKT_MAPPED      0x34000u        /* the descriptors: all of the spare memory that is touched here */
 #define ZERO_COPY       (CP_SPARE_BYTES - 0x500000u)
 #define ZERO_COPY_ONE   2048u
 #define ZERO_COPY_FROM  0x4E00000u      /* from the rings' start to the spare memory, as the modem sees both */
 
 enum { CP_UP, CP_DOWN };
-enum { CH_IPC0 = 235, CH_FILES = 245, CH_PACKETS = 11 };
+enum { CH_BOOT = 215, CH_IPC0 = 235, CH_FILES = 245, CH_PACKETS = 11 };
 
 static const struct cp_channel {
 	uint16_t ch;
@@ -52,7 +55,7 @@ static const struct cp_channel {
 #define CP_CHANNELS     (sizeof(cp_channels) / sizeof(cp_channels[0]))
 
 struct cp_link {
-	uint8_t *ipc, *spare;                   /* both mapped whole, not cached */
+	uint8_t *ipc, *spare;                   /* mapped not cached: all of it, and PKT_MAPPED of it */
 	struct cp_ring { uint32_t rp, wp, sizes, data; } ring[CP_CHANNELS][2];  /* offsets from ipc */
 	uint32_t frames, refused;
 	uint8_t frame[CP_FRAME];
@@ -145,6 +148,51 @@ cp_tell(uint32_t message)
 	cp_wr(CP_BOX, BOX_RAISE, 1);
 }
 
+/*
+ * One boot word, and the answer it must have. Before the rings above exist, channel 215 goes through the older raw rings:
+ * offsets 40 and 44, 1 MB at 0x100000, to the modem; 48 and 52, 2 MB at 0x200000, from it (link_device_memory.h). No
+ * interrupt goes with it: LOS link_device_shmem.c xmit_udl() raises none.
+ */
+static bool
+cp_boot_word(struct cp_link *l, uint32_t word, uint32_t want, uint32_t ms)
+{
+	uint32_t in = cp_rd(CP_IPC, 40), answer[2];
+
+	if (in > 0x100000 - 8 || (in & 7) != 0) {
+		return false;
+	}
+	/* 0xFC: the boot channel's frames are filled up to 8 bytes (LINK_ATTR_BOOT_ALIGNED), and 8 it is */
+	cp_set_word(l->ipc + 0x100000 + in, 0xFC | CH_BOOT << 8 | 8 << 16);
+	cp_set_word(l->ipc + 0x100000 + in + 4, word);
+	__sync_synchronize();
+	cp_wr(CP_IPC, 40, (in + 8) % 0x100000);
+	for (uint32_t t = 0; t < ms && !cp_given_up(); t++, cp_wait_ms(1)) {
+		uint32_t head = cp_rd(CP_IPC, 48), tail = cp_rd(CP_IPC, 52);
+
+		if (head == tail) {
+			continue;
+		}
+		if (head >= 0x200000 || tail > 0x200000 - 8 || (tail & 7) != 0 || (head - tail) % 0x200000 < 8) {
+			cp_say("s10_cp: boot word %x: its ring makes no sense: %x %x\n", word, head, tail);
+			return false;
+		}
+		__sync_synchronize();
+		memcpy(answer, l->ipc + 0x200000 + tail, 8);
+		cp_wr(CP_IPC, 52, (tail + 8) % 0x200000);
+		cp_say("s10_cp: boot word %x: %u ms: frame %x, answer %x\n", word, t, answer[0], answer[1]);
+		return (answer[0] & 0xFFFFFFFB) == (0xF8 | CH_BOOT << 8 | 8 << 16) && answer[1] == want;
+	}
+	cp_say("s10_cp: boot word %x: no answer\n", word);
+	return false;
+}
+
+/* cbd: the firmware is all there, then the end of the boot. It waits 30 s for each; the modem is stopped before that here */
+static bool
+cp_boot_words(struct cp_link *l)
+{
+	return cp_boot_word(l, 0x900D, 0xA00D, 3000) && cp_boot_word(l, 0x9F00, 0xAF00, 3000);
+}
+
 static inline unsigned
 cp_channel_id(uint16_t ch)
 {
@@ -210,7 +258,7 @@ cp_receive(struct cp_link *l, unsigned id)
 		memcpy(l->frame, l->ipc + r->data + out * room, 4);
 		/* its own length: the ring's was not reliable on the S20 */
 		n = l->frame[2] | (uint32_t)l->frame[3] << 8;
-		if (l->frame[0] == 0xF8 && l->frame[1] == (uint8_t)cp_channels[id].ch && n > 4 && n <= room) {
+		if ((l->frame[0] & 0xFB) == 0xF8 && l->frame[1] == (uint8_t)cp_channels[id].ch && n > 4 && n <= room) {
 			n -= 4;
 			memcpy(l->frame, l->ipc + r->data + out * room + 4, n);
 			l->frames++;
@@ -251,12 +299,13 @@ cp_ipc_read(const uint8_t *p, uint32_t n, struct cp_ipc *m)
 /*
  * From the end of the boot words on, for ms at most: the handshake, then the modem's files served and its messages counted.
  * A message's contents are never said: they may name the phone, its owner or a network. Only files are answered.
- * *state: how far it went. True: the modem did not say that it crashed.
+ * go: INIT_END is said, after which the modem works by itself, its radio too (Jesvi, on the S20). Without it the talk stops
+ * short of that. *state: how far it went. True: the modem did not say that it crashed.
  */
 enum cp_talk { TALK_NOTHING, TALK_RINGS, TALK_UP };
 
 static bool
-cp_talk(struct cp_link *l, struct cp_files *files, uint32_t ms, enum cp_talk *state)
+cp_talk(struct cp_link *l, struct cp_files *files, uint32_t ms, bool go, enum cp_talk *state)
 {
 	*state = TALK_NOTHING;
 	for (uint32_t t = 0; t < ms && !cp_given_up(); t++, cp_wait_ms(1)) {
@@ -291,7 +340,9 @@ cp_talk(struct cp_link *l, struct cp_files *files, uint32_t ms, enum cp_talk *st
 					cp_set_word(l->ipc + 4, 1);
 				}
 				*state = TALK_UP;
-				cp_tell(0xC2);
+				if (go) {
+					cp_tell(0xC2);
+				}
 			}
 		}
 		for (unsigned id = 0; id < CP_CHANNELS && *state != TALK_NOTHING; id++) {

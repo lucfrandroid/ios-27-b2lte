@@ -13,6 +13,8 @@ enum cp_block { CP_PMU, CP_BOX, CP_CFG, CP_IPC };
 
 static uint8_t *ipc, *spare;
 static uint32_t box[64], pending, told[8], tells, now;
+static bool booting, deaf;              /* it is in its boot code; it does not answer there */
+static uint32_t wrong;                  /* what it adds to its boot answers */
 static bool files_wait;                 /* it does not empty the ring of its files */
 static uint8_t got[0x40000];            /* what it received on channel 245, headers off */
 static uint32_t got_n, commands;
@@ -78,6 +80,9 @@ modem_says(uint32_t message)
 static uint32_t
 cp_rd(enum cp_block b, uint32_t offset)
 {
+	if (b == CP_IPC) {
+		return word(offset);
+	}
 	assert(b == CP_BOX);
 	return offset == 0x14 ? pending : box[(offset - 0x80) / 4];
 }
@@ -85,6 +90,11 @@ cp_rd(enum cp_block b, uint32_t offset)
 static void
 cp_wr(enum cp_block b, uint32_t offset, uint32_t value)
 {
+	if (b == CP_IPC) {
+		assert(offset == 40 || offset == 52);
+		memcpy(ipc + offset, &value, 4);
+		return;
+	}
 	assert(b == CP_BOX && (offset == 0x0C || offset == 0x1C || offset == 0x80));
 	if (offset == 0x0C) {
 		pending &= ~value;
@@ -131,6 +141,18 @@ cp_wait_ms(uint32_t ms)
 {
 	(void)ms;
 	now++;
+	if (booting) {
+		uint32_t tail = word(44), head = word(48), frame[2] = { 0x0008D7FC };
+
+		if (tail != word(40) && !deaf) {
+			assert(word(0x100000 + tail) == 0x0008D7FC);
+			frame[1] = word(0x100000 + tail + 4) + 0x1000 + wrong;
+			memcpy(ipc + 0x200000 + head, frame, 8);
+			*half(44) = (uint16_t)(tail + 8);
+			*half(48) = (uint16_t)(head + 8);
+		}
+		return;
+	}
 	if (word(0x804) != 0 && !files_wait) {
 		struct seen s = find(245, 0);
 
@@ -200,6 +222,7 @@ script(uint32_t t)
 		n += request(q + n, NV_READ, 0x80010, 39000, NULL);
 		n += request(q + n, NV_READ, 0x80010, 40000, NULL);
 		n += request(q + n, NV_READ, 0xFFFFFFF0, 0x20, NULL);
+		n += request(q + n, NV_WRITE_ALL, 0x10, 5, settings);
 		n += request(q + n, FILE_OPEN, 0, 7, (const uint8_t *)"FLL.bin");
 		for (uint32_t at = 0; at < n; at += 1999) {
 			say(245, 0xF8, q + at, n - at < 1999 ? n - at : 1999, (n - at < 1999 ? n - at : 1999) + 4);
@@ -234,7 +257,23 @@ main(void)
 	for (uint32_t i = 0; i < sizeof(settings); i++) {
 		settings[i] = (uint8_t)(i * 7 + i / 256);
 	}
-	assert(!cp_talk(&l, &files, 1000, &state) && state == TALK_UP);
+	booting = true;
+	assert(cp_boot_words(&l) && word(40) == 16 && word(44) == 16 && word(48) == 16 && word(52) == 16);
+	assert(strstr(lines, "answer a00d") != NULL && strstr(lines, "answer af00") != NULL);
+	wrong = 1;
+	assert(!cp_boot_words(&l) && word(40) == 24);
+	deaf = true;
+	assert(!cp_boot_words(&l) && now > 3000);
+	*half(48) = 3;                  /* its index makes no sense */
+	assert(!cp_boot_words(&l));
+	memset(ipc, 0, 0x300000);
+	booting = false;
+	now = 0;
+	/* first without INIT_END: it is never said */
+	assert(cp_talk(&l, &files, 12, false, &state) && state == TALK_UP && tells == 1);
+	memset(ipc, 0, 0x300000);
+	tells = now = 0;
+	assert(!cp_talk(&l, &files, 1000, true, &state) && state == TALK_UP);
 	assert(tells == 3 && told[2] == 0xC2);
 
 	/* no two buffers meet, and none leaves the memory */
@@ -257,8 +296,10 @@ main(void)
 	g += 15;
 	assert(cp_get(g) == 15 && g[5] == 4 && g[6] == 0);
 	g += 15;
+	assert(cp_get(g) == 13 && g[4] == NV_WRITE_ALL && g[6] == 1 && cp_get(g + 7) == 0x10 && g[11] == 5 && g[12] == 0);
+	g += 13;
 	assert(cp_get(g) == 14 && g[4] == FILE_OPEN && cp_get(g + 6) == UINT32_MAX && cp_get(g + 10) == 2);
-	assert(g + 14 == got + got_n && files.reads == 3 && files.writes == 1 && files.failed == 2);
+	assert(g + 14 == got + got_n && files.reads == 3 && files.writes == 2 && files.failed == 2);
 
 	assert(l.refused == 2 && strstr(lines, "message 0a 02 type 2, 4 bytes") != NULL);
 	assert(strstr(lines, "SECR") == NULL && strstr(lines, "FLL") == NULL && strstr(lines, "its own log") == NULL);

@@ -683,14 +683,25 @@ stitcher_set_capture_rect(id self, SEL sel, double aspect, point centre, double 
 	original_capture_rect(self, sel, aspect, centre, percent, reference, framing, field, fence);
 }
 
+/*
+ * The Preview Scaler alone: iOS gives crop mode 1 to the scalers of a movie, of the pictures for apps and of a broadcast
+ * too, and their buffers have a sound FinalCropRect from the source node. The apps' one is given its turn before its crop
+ * mode, so 90 degrees took its place: their pictures lay on their side (24B119's
+ * code; not seen on the phone).
+ */
 static void
 set_crop_mode(id self, SEL sel, int mode)
 {
 	static int told;
+	CFStringRef name = (CFStringRef)((id (*)(id, SEL))objc_msgSend)(self, sel_registerName("name"));
 
+	if (name == NULL || !CFEqual(name, CFSTR("Preview Scaler"))) {
+		original_set_crop_mode(self, sel, mode);
+		return;
+	}
 	if (mode == 1 && !told) {
 		told = 1;
-		say("hakios: cameracaptured: a pixel transfer's crop mode 1 (the buffer's FinalCropRect) taken as 0\n");
+		say("hakios: cameracaptured: the Preview Scaler's crop mode 1 (the buffer's FinalCropRect) taken as 0\n");
 	}
 	original_set_crop_mode(self, sel, mode == 1 ? 0 : mode);
 	if (mode == 1) {

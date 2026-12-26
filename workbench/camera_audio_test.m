@@ -30,6 +30,49 @@ static long failure;            /* what the node's start gives: 0 it starts, -1 
 - (bool)unfilled { return _silenceFramesFillingDisabled; }
 @end
 
+@interface BWPixelTransferNode : NSObject {
+@public
+	int mode, degrees;
+}
+@property(copy) NSString *name;
+- (void)setCropMode:(int)mode;
+- (void)setRotationDegrees:(int)degrees;
+@end
+@implementation BWPixelTransferNode
+- (void)setCropMode:(int)to { mode = to; }
+- (void)setRotationDegrees:(int)to { degrees = to; }
+@end
+
+/* only the preview's scaler is given 90 degrees and crop mode 0; the others keep what iOS gives them, in its orders */
+static int
+crop_modes(void)
+{
+	static const struct { const char *name; bool turned_first; int degrees, want_degrees, want_mode; } nodes[] = {
+		{ "Preview Scaler", true, 0, 90, 0 }, { "Movie File Scaler/Zoomer", false, 0, 0, 1 },
+		{ "Video Data Copier", true, 0, 0, 1 }, { "Video Data Converter/Rotator", true, 270, 270, 1 }, { NULL, false, 0, 0, 1 },
+	};
+	int failed = 0;
+
+	preview_path();
+	for (size_t i = 0; i < sizeof(nodes) / sizeof(nodes[0]); i++) {
+		BWPixelTransferNode *node = [BWPixelTransferNode new];
+
+		node.name = nodes[i].name != NULL ? @(nodes[i].name) : nil;
+		if (nodes[i].turned_first) {
+			[node setRotationDegrees:nodes[i].degrees];
+		}
+		[node setCropMode:1];
+		if (!nodes[i].turned_first) {
+			[node setRotationDegrees:nodes[i].degrees];
+		}
+		if (node->degrees != nodes[i].want_degrees || node->mode != nodes[i].want_mode) {
+			printf("FAIL: %s: %d degrees, crop mode %d\n", nodes[i].name, node->degrees, node->mode);
+			failed++;
+		}
+	}
+	return failed;
+}
+
 int
 main(void)
 {
@@ -38,6 +81,7 @@ main(void)
 	IMP was = NULL;
 
 	@autoreleasepool {
+		failed = crop_modes();
 		if (!replace("BWAudioSourceNode", "start:", method_getTypeEncoding(class_getInstanceMethod([BWAudioSourceNode class],
 		    @selector(start:)))[0] == 'B' ? "B@:^@" : "c@:^@", (IMP)audio_source_start, &was)) {
 			return 1;
@@ -56,6 +100,6 @@ main(void)
 			}
 		}
 	}
-	printf("camera_audio_test: %zu starts, %d failed\n", 2 * sizeof(codes) / sizeof(codes[0]), failed);
+	printf("camera_audio_test: %zu starts and the scalers' crop modes, %d failed\n", 2 * sizeof(codes) / sizeof(codes[0]), failed);
 	return failed != 0;
 }

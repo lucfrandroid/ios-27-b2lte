@@ -69,6 +69,7 @@ extern void loader_log_line(const char *line);     /* osfmk/arm64/loader_return.
 #define PSCI_AFFINITY_INFO      0xC4000004u
 #define PSCI_SYSTEM_RESET       0x84000009u
 #define PSCI_AFFINITY_OFF       1
+#define PSCI_POWER_DOWN         (1u << 16)
 
 #define PSCI_SMP_START_SECONDS  5       /* how long a started core is waited for */
 #define PSCI_SMP_STOP_SECONDS   3       /* ... and the cores that were told to stop */
@@ -107,6 +108,9 @@ static int      psci_smp_stop_owner = -1;       /* the processor that began the 
 static bool     psci_smp_boot_wanted;           /* it was not the boot processor: that one is to finish */
 static bool     psci_smp_boot_busy;             /* ... and has begun to */
 static bool     psci_smp_stopping;              /* every other core switches itself off */
+
+const struct psci_sleep_board *psci_sleep_board;
+static uint32_t psci_smp_slept;                 /* a bit per core that went for the system's sleep and is not back */
 
 static int64_t
 psci_call(uint64_t function, uint64_t arg1, uint64_t arg2, uint64_t arg3)
@@ -247,6 +251,16 @@ psci_smp_cpu_reached(uint32_t stage)
 void
 psci_smp_cpu_running(void)
 {
+	if (os_atomic_load(&psci_smp_slept, acquire) & (1u << cpu_number())) {
+		char line[60];
+
+		if (psci_sleep_board != NULL) {
+			psci_sleep_board->core_on((uint32_t)psci_target(getCpuDatap()->cpu_phys_id));
+		}
+		os_atomic_andnot(&psci_smp_slept, 1u << cpu_number(), release);
+		snprintf(line, sizeof(line), "hakios: sleep: cpu %d is back\n", cpu_number());
+		loader_log_line(line);
+	}
 	psci_smp_cpu_reached(PSCI_SMP_CPU_RUNNING);
 	/*
 	 * A core whose start was given up on, arriving after the others were told to stop: its own interrupt controller's
@@ -402,7 +416,8 @@ psci_smp_switch_off(bool system_ends)
 	os_atomic_store(&psci_smp_cpu_stage[cpu_number()], PSCI_SMP_CPU_OFF, release);
 	__builtin_arm_dsb(DSB_SY);
 
-	(void) psci_call(PSCI_CPU_OFF, 0, 0, 0);
+	/* (the power state, "power down", which PSCI 0.1 takes -- Samsung's -- and later ones do not read) */
+	(void) psci_call(PSCI_CPU_OFF, PSCI_POWER_DOWN, 0, 0);
 	for (;;) {
 		__builtin_arm_wfi();    /* the firmware refused: stay out of the way all the same */
 	}
@@ -567,6 +582,11 @@ psci_smp_cpu_sleep(void)
 
 	snprintf(line, sizeof(line), "hakios: sleep: cpu %d switches off\n", cpu_number());
 	loader_log_line(line);
+	os_atomic_or(&psci_smp_slept, 1u << cpu_number(), release);
+	/* (before the token: the next core goes only once it is there, so they do this one at a time) */
+	if (psci_sleep_board != NULL) {
+		psci_sleep_board->core_off((uint32_t)psci_target(getCpuDatap()->cpu_phys_id));
+	}
 	getCpuDatap()->cpu_sleep_token = ARM_CPU_ON_SLEEP_PATH;
 	__builtin_arm_dsb(DSB_SY);
 	psci_smp_switch_off(false);
@@ -577,8 +597,8 @@ psci_smp_cpu_sleep(void)
  * (processor_sleep() -> cpu_sleep() -> PE_cpu_machine_quiesce() -> GenericARMCPU::quiesceCPU()). The other processors
  * have switched themselves off by then (CPU_OFF, quiesceCPU on each), and IOCPUSleepKernel() starts them again on wake.
  * This one stays on -- its state is the kernel's, which nothing here could restore -- and waits in WFI, with nothing but
- * its own virtual timer let through to it (gic_v3_irq_sleep_enter()): ten times a second it looks at the power button
- * (bsd/dev/board/buttons.c) and the clock, and every ten seconds it feeds the hypervisor's watchdog and the heartbeat a
+ * its own virtual timer let through to it (gic_v3_irq_sleep_enter()): twenty times a second it looks at the power button
+ * (bsd/dev/board/buttons.c, psci_sleep_board) and the clock, and every ten seconds it feeds the hypervisor's watchdog and the heartbeat a
  * watching loader goes by (osfmk/arm64/loader_return.c). Interrupts of the devices stay pending meanwhile and are taken
  * on waking. It wakes for:
  *   - the power button;
@@ -591,10 +611,11 @@ psci_smp_cpu_sleep(void)
  * day is read from it (GenericARMPE::getGMTTimeOfDay()), so the calendar takes in the time asleep when it is read again
  * on waking (clock_wakeup_calendar()).
  */
-#define PSCI_SLEEP_TICK_MS      100
+#define PSCI_SLEEP_TICK_MS      50      /* (a short press of the button is some 100 ms) */
 #define PSCI_SLEEP_ALIVE_S      10
 
 uint64_t psci_sleep_wake_at;            /* mach_absolute_time() of a wake asked for, 0: none */
+uint32_t psci_sleep_test_s, psci_sleep_count;
 
 extern bool hakios_buttons_power_down(void);
 extern volatile bool hakios_buttons_woke;
@@ -630,7 +651,7 @@ psci_smp_sleep_boot_cpu(void)
 	uint64_t frequency = __builtin_arm_rsr64("CNTFRQ_EL0");
 	uint64_t tick = frequency * PSCI_SLEEP_TICK_MS / 1000, alive = frequency * PSCI_SLEEP_ALIVE_S;
 	uint64_t began, now, next, last_alive, wake_at = 0, test_at = 0, pending = 0, isr = 0, iar, other = 0;
-	uint32_t after = 0, others_on = 0, looks = 0, early = 0, others = 0;
+	uint32_t after = 0, others_on = 0, on_mask = 0, looks = 0, early = 0, others = 0;
 	const char *reason = NULL;
 	char line[256];
 
@@ -648,10 +669,13 @@ psci_smp_sleep_boot_cpu(void)
 			;
 		}
 		do {
-			state = psci_call(PSCI_AFFINITY_INFO, psci_target(other->cpu_phys_id), 0, 0);
+			state = psci_sleep_board != NULL ?
+			    (psci_sleep_board->core_powered((uint32_t)psci_target(other->cpu_phys_id)) ? 0 : PSCI_AFFINITY_OFF) :
+			    psci_call(PSCI_AFFINITY_INFO, psci_target(other->cpu_phys_id), 0, 0);
 		} while (state != PSCI_AFFINITY_OFF && state >= 0 && psci_sleep_counter() < until);
 		if (state != PSCI_AFFINITY_OFF && state >= 0) {
 			others_on++;
+			on_mask |= 1u << cpu;
 		}
 	}
 
@@ -662,11 +686,16 @@ psci_smp_sleep_boot_cpu(void)
 	if (psci_sleep_wake_at != 0) {
 		wake_at = now + (psci_sleep_wake_at > wake_abstime ? psci_sleep_ticks(psci_sleep_wake_at - wake_abstime, frequency) : 0);
 	}
-	if (PE_parse_boot_argn("sleep_wake_after", &after, sizeof(after)) && after != 0) {
+	psci_sleep_count++;
+	(void)PE_parse_boot_argn("sleep_wake_after", &after, sizeof(after));
+	if (psci_sleep_test_s != 0) {
+		after = psci_sleep_test_s;
+	}
+	if (after != 0) {
 		test_at = now + (uint64_t)after * frequency;
 	}
-	snprintf(line, sizeof(line), "hakios: sleep: the system sleeps (%u processor%s still on); it wakes for the power button%s%s\n",
-	    others_on, others_on == 1 ? "" : "s", wake_at != 0 ? ", the wake asked for" : "", test_at != 0 ? ", sleep_wake_after" : "");
+	snprintf(line, sizeof(line), "hakios: sleep: the system sleeps (%u processor%s still on, mask 0x%x); it wakes for the power button%s%s\n",
+	    others_on, others_on == 1 ? "" : "s", on_mask, wake_at != 0 ? ", the wake asked for" : "", test_at != 0 ? ", sleep_wake_after" : "");
 	loader_log_line(line);
 	if (wake_at != 0) {
 		snprintf(line, sizeof(line), "hakios: sleep: the wake asked for is in %llu s\n", (wake_at - now) / frequency);
@@ -713,7 +742,7 @@ psci_smp_sleep_boot_cpu(void)
 		}
 		if (hakios_sleep_alive(feed)) {
 			reason = "the host asks for the run to end";
-		} else if (hakios_buttons_power_down()) {
+		} else if (hakios_buttons_power_down() || (psci_sleep_board != NULL && psci_sleep_board->power_key())) {
 			hakios_buttons_woke = true;
 			reason = "the power button";
 		} else if (wake_at != 0 && now >= wake_at) {
@@ -724,7 +753,7 @@ psci_smp_sleep_boot_cpu(void)
 	}
 	gic_v3_irq_sleep_exit();
 	/*
-	 * looks: ten a second. WFIs ended early: by something the priority mask let through, which a processor that sleeps
+	 * looks: twenty a second. WFIs ended early: by something the priority mask let through, which a processor that sleeps
 	 * should not have -- the first one's highest pending interrupt (ICC_HPPIR1_EL1, 1023: none) and ISR_EL1 (I 0x80,
 	 * F 0x40) say what.
 	 */

@@ -1490,6 +1490,44 @@ hakios_var_orderly_end(void)
 	ufs_starts_good();
 }
 
+/*
+ * ... or to sleep (GenericARMPE.cpp): the same, in a thread of its own waited for 5 s, so that a volume that is written
+ * without end does not hold the sleep up. What is not committed then is still in memory, which stays on.
+ */
+static volatile bool sleep_flushed;
+
+static void
+sleep_flush_thread(__unused void *arg, __unused wait_result_t wr)
+{
+	apfs_rw_sync_all();
+	sleep_flushed = true;
+}
+
+void hakios_sleep_flush(void);
+
+void
+hakios_sleep_flush(void)
+{
+	static bool running;
+	thread_t thread;
+	unsigned ms = 0;
+
+	if (running && !sleep_flushed) {
+		return;         /* the last one has not come to its end */
+	}
+	running = true;
+	sleep_flushed = false;
+	if (kernel_thread_start(sleep_flush_thread, NULL, &thread) != KERN_SUCCESS) {
+		sleep_flushed = true;
+		return;
+	}
+	thread_deallocate(thread);
+	for (; ms < 5000 && !sleep_flushed; ms += 10) {
+		IOSleep(10);
+	}
+	printf("ufs: before the sleep the data volume %s (%u ms)\n", sleep_flushed ? "is committed" : "is NOT committed", ms);
+}
+
 void
 hakios_var_save_on_return(void)
 {

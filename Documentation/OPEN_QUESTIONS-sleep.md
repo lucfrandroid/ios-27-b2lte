@@ -1,0 +1,26 @@
+# Open questions: the Galaxy S10's sleep (`syssleep=`)
+
+Nothing here has run on the phone yet. The generic part (`arch/arm64/kernel/psci_smp.c`) slept seven times in a row on
+another phone, with a GICv3 and Qualcomm's firmware; the S10 has a GIC-400 and Samsung's.
+
+## What happens today with the screen off (from the code; no log of ours has a minute of it)
+
+- `syssleep` is off: powerd's requests to sleep are refused, and the cores idle in WFI, powered.
+- The panel stays on, black, at its darkest AOR (`s10_backlight.c`: off is not in its closed list of commands).
+- Drivers that look by themselves go on whether the screen is on or not. From `shaders/hw52/user.txt` (screen on), wakes a
+  second: touch 256, Bluetooth 198, sensor hub 137, `cpu-park` 114, USB network 104, speaker 93, keys 59, backlight 19.
+  Together a few percent of one core, but no core sleeps long. The sleep stops them all at once: they are threads.
+- Core 0 is the loader's (storage, USB, the watch on the kernel's heartbeat). It wakes every 158 us and stays as it is.
+
+## Not known
+
+- Whether `CPU_OFF` takes the power off a core here, and `CPU_ON` gives it back. Samsung's kernel writes the power manager's
+  registers first (`drivers/board/s10_sleep.h`), so ours does; the log's mask says which cores kept their power.
+- Whether Samsung's PSCI answers AFFINITY_INFO: not asked any more in the sleep, the power manager's status is read instead.
+- What the devices do when nobody looks at them for minutes. Nothing tells them: Wi-Fi's receive buffers fill and stay full
+  until the wake; Bluetooth's chip is held by the UART's RTS; the sensor hub and the touch chip go on as they are; the GPU,
+  the video decoder and the amplifiers stay as their drivers left them. A transfer cut in the middle by the sleep goes on
+  after it, as the kernel's clock stands still meanwhile.
+- An alarm wakes the system by the counter, through powerd's wake settings, not by the PMIC's clock. A message or a call
+  does not wake it: Wi-Fi's host-wake line is not looked at.
+- What it saves: to be measured, the battery's level over an hour with and without.

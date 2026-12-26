@@ -23,6 +23,11 @@ extern void loader_log_line(const char *line);
 static uint64_t now_ns;
 
 static uint64_t test_clock(void) { return now_ns += 100 * NSEC_PER_USEC; }
+/* CNTFRQ_EL0: a tick of the counter is a microsecond; CNTVCT_EL0 reads the clock */
+static uint64_t test_counter(const char *name)
+{
+	return strcmp(name, "CNTFRQ_EL0") == 0 ? 1000000 : strcmp(name, "CNTVCT_EL0") == 0 ? test_clock() / 1000 : 0;
+}
 static void test_to_abs(uint64_t ns, uint64_t *abs) { *abs = ns; }
 static void test_deadline(uint32_t interval, uint32_t scale, uint64_t *deadline) { *deadline = now_ns + (uint64_t)interval * scale; }
 static void test_delay(uint32_t interval, uint32_t scale);      /* (below: a core the test plays may move meanwhile) */
@@ -62,6 +67,10 @@ static void thread_bind(processor_t processor) { (void)processor; }
 #define __builtin_arm_wsr(name, value)          ((void)(name), (void)(value))
 #define __builtin_arm_wsr64(name, value)        ((void)(name), (void)(value))
 #define __builtin_arm_dsb(what)                 ((void)(what), __sync_synchronize())
+static uint64_t test_counter(const char *name);
+#undef __builtin_arm_rsr64
+#define __builtin_arm_rsr64(name)               test_counter(name)
+#define absolutetime_to_nanoseconds(abs, ns)    (*(ns) = (abs))
 #define __builtin_arm_sev()                     ((void)0)
 #define __builtin_arm_wfi()                     ((void)0)
 #define __builtin_arm_isb(what)                 ((void)(what))
@@ -182,16 +191,18 @@ static uint64_t firmware(uint64_t function, uint64_t arg1, uint64_t arg2, uint64
 #define GENERIC_PSCI_SMP 1
 #include "../arch/arm64/kernel/psci_smp.c"
 
-/* what the system's sleep on the boot processor calls (no scenario here sleeps it) */
+/* what the system's sleep on the boot processor calls: it ends in arm_init_cpu() */
+static jmp_buf system_awake;
+static bool the_host_asks;
 uint64_t wake_abstime;
 volatile bool hakios_buttons_woke;
 bool hakios_buttons_power_down(void) { return false; }
-bool hakios_sleep_alive(bool feed) { (void)feed; return true; }
+bool hakios_sleep_alive(bool feed) { (void)feed; return the_host_asks; }
 void gic_v3_irq_sleep_enter(void) {}
 void gic_v3_irq_sleep_exit(void) {}
 uint32_t gic_v3_irq_sleep_take(void) { return 1023; }
 uint64_t gic_v3_irq_pending(void) { return 1023; }
-void arm_init_cpu(cpu_data_t *cpu_data_ptr, uint64_t hib_header_phys) { (void)cpu_data_ptr; (void)hib_header_phys; abort(); }
+void arm_init_cpu(cpu_data_t *cpu_data_ptr, uint64_t hib_header_phys) { (void)cpu_data_ptr; (void)hib_header_phys; longjmp(system_awake, 1); }
 #undef volatile
 #undef __asm__
 #undef printf
@@ -382,6 +393,72 @@ sleeping_core_leaves_device_interrupts(void)
 	CHECK(logged("sleep: cpu 1 switches off"), "said so");
 }
 
+/*
+ * A whole sleep with a board's part (drivers/board/s10_sleep.c): the cores that go tell it so before they say they go,
+ * the boot processor counts the ones the board says are still powered, the button or the time wakes it, and a core that
+ * is back tells the board once. A core's first start tells it nothing.
+ */
+static unsigned board_offs, board_ons, key_looks, key_after;
+static uint32_t board_powered;
+static void board_off(uint32_t id) { board_offs++; board_powered &= ~(1u << (id >> 8));
+	CHECK(cpu_data[this_cpu].cpu_sleep_token == 0, "core 0x%x says it goes before the board is told", id); }
+static void board_on(uint32_t id) { board_ons++; CHECK(id == 0x100, "core 0x%x", id); }
+static bool board_is_powered(uint32_t id) { return (board_powered & (1u << (id >> 8))) != 0; }
+static bool board_key(void) { return key_after != 0 && ++key_looks >= key_after; }
+
+static void
+sleep_all(bool core2_goes)
+{
+	for (this_cpu = 1; this_cpu <= (core2_goes ? 2 : 1); this_cpu++) {
+		cpu_data[this_cpu].cpu_sleep_token = 0;
+		if (setjmp(core_gone) == 0) {
+			psci_smp_cpu_sleep();
+		}
+	}
+	this_cpu = 0;
+	if (setjmp(system_awake) == 0) {
+		psci_smp_sleep_boot_cpu();
+	}
+}
+
+static void
+the_system_sleeps(void)
+{
+	static const struct psci_sleep_board board = { board_off, board_on, board_is_powered, board_key };
+	uint64_t began;
+
+	psci_sleep_board = &board;
+	board_powered = 7;
+	for (this_cpu = 1; this_cpu <= 2; this_cpu++) {
+		psci_smp_cpu_running();
+	}
+	CHECK(board_ons == 0, "a first start is no wake");
+	psci_smp_started = 6;
+
+	key_after = 3;
+	sleep_all(true);
+	CHECK(board_offs == 2, "%u cores told", board_offs);
+	CHECK(logged("0 processors still on, mask 0x0"), "both off");
+	CHECK(logged("the power button;") && hakios_buttons_woke, "woken by the button");
+	this_cpu = 1;
+	psci_smp_cpu_running();
+	CHECK(board_ons == 1 && logged("cpu 1 is back"), "told once, said: %u", board_ons);
+	psci_smp_cpu_running();
+	CHECK(board_ons == 1, "and not again");
+
+	/* ten seconds of it, with a core the board says did not lose its power */
+	key_after = 0;
+	board_powered = 7;
+	psci_sleep_test_s = 10;
+	cpu_data[2].cpu_sleep_token = ARM_CPU_ON_SLEEP_PATH;
+	began = now_ns;
+	sleep_all(false);
+	CHECK(logged("1 processor still on, mask 0x4"), "core 2");
+	CHECK(logged("sleep_wake_after;") && now_ns - began >= 10 * NSEC_PER_SEC && now_ns - began < 14 * NSEC_PER_SEC, "%llu ms",
+	    (unsigned long long)((now_ns - began) / NSEC_PER_MSEC));
+	CHECK(psci_sleep_count == 2, "%u sleeps", psci_sleep_count);
+}
+
 /* ... while one that ends the system takes them with it: none may fire under the boot loader. */
 static void
 ending_core_takes_device_interrupts(void)
@@ -423,6 +500,7 @@ main(int argc, char **argv)
 		{ "late_fault_of_another_core", late_fault_of_another_core },
 		{ "sleeping_core_leaves_device_interrupts", sleeping_core_leaves_device_interrupts },
 		{ "ending_core_takes_device_interrupts", ending_core_takes_device_interrupts },
+		{ "the_system_sleeps", the_system_sleeps },
 		{ "twin_told_by_midr", twin_told_by_midr },
 	};
 

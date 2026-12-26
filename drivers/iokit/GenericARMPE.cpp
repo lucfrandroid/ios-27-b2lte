@@ -39,6 +39,10 @@ void psci_smp_sleep_boot_cpu(void) __dead2;
 void ml_cpu_init_completed(void);
 /* the scheduler knows every processor (ml_cpu_init_completed()): the system may sleep (iokit/Kernel/IOPMrootDomain.cpp) */
 bool hakios_cpus_ready;
+/* a sleep a board's driver asks for, with syssleep=2 (drivers/board/s10_sleep.c) */
+bool hakios_sleep_asked;
+int hakios_system_sleep(void);
+void hakios_sleep_flush(void);                 /* drivers/board/ufs.c */
 extern uint64_t psci_sleep_wake_at;
 void gic_v3_irq_signal(uint32_t phys_id);
 uint64_t ml_get_hwclock(void);
@@ -547,6 +551,16 @@ wakeSetting(OSObject * target, const OSSymbol * type, OSObject * value, uintptr_
 	return kIOReturnSuccess;
 }
 
+/* The system is going to sleep: the data volume's last changes go to the flash first. */
+static IOReturn
+sleepInterest(void *, void *, UInt32 type, IOService *, void *, vm_size_t)
+{
+	if (type == kIOMessageSystemWillSleep) {
+		hakios_sleep_flush();
+	}
+	return kIOPMAckImplied;
+}
+
 static void
 registerWakeSettings(void)
 {
@@ -556,10 +570,15 @@ registerWakeSettings(void)
 	};
 	IOPMrootDomain * root = IOService::getPMRootDomain();
 	OSObject * handle = NULL;
+	uint32_t syssleep = 0;
 
 	if (root == NULL) {
 		IOLog("GenericARMPE: no power management root: wakes asked for are not kept\n");
 		return;
+	}
+	if (PE_parse_boot_argn("syssleep", &syssleep, sizeof(syssleep)) && syssleep != 0 &&
+	    registerPrioritySleepWakeInterest(sleepInterest, NULL) == NULL) {
+		IOLog("GenericARMPE: the data volume is not written before the system sleeps\n");
 	}
 	for (uintptr_t i = 0; i <= kWakeKinds; i++) {
 		const OSSymbol * one[2] = { OSSymbol::withCString(names[i]), NULL };
@@ -570,6 +589,15 @@ registerWakeSettings(void)
 		/* (the handle is kept for the system's life: nothing here gives the settings back) */
 		one[0]->release();
 	}
+}
+
+/* The root domain is asked to put the system to sleep, as powerd asks it: what it answers (it sleeps some time later). */
+int
+hakios_system_sleep(void)
+{
+	IOPMrootDomain * root = IOService::getPMRootDomain();
+
+	return root != NULL ? root->sleepSystem() : kIOReturnNotReady;
 }
 
 /* At the system's sleep, on the boot processor alone: the earliest wake asked for, as mach_absolute_time(). */

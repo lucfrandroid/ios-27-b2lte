@@ -271,8 +271,9 @@ do not do it.**
 - Stages: (a) panel, touch and GPU off, screen dark, all cores idle; (b) CPU_OFF of five cores; (c) deeper core idle
   (0x10000); (d) real system sleep 0x400, which loses the state of most blocks, so every driver must save and restore, and
   the power manager (ACPM) must agree. (d) is weeks. [A] (a)+(b) is where most of the gain is likely, unmeasured. [A]
-- **First step:** `sleep_wake_after=10`, no Wi-Fi: log which cores went off and came back. Watch: the code asks
-  PSCI_AFFINITY_INFO, which an old-style PSCI may not have. [A]
+- **First step, written, not run:** `syssleep=2`, then `sysctl kern.hakios.sleep=10` on the USB console: the system sleeps
+  ten seconds, the power button wakes it sooner, and the log says which cores went and came back. `syssleep=1` leaves it to
+  powerd. What is not known: `OPEN_QUESTIONS-sleep.md`.
 - Risk: a phone that does not wake; the power key held restarts it. Nothing permanent. Effort: (a)+(b) 3-6 days, medium.
 
 ## 6. Upscaling by the display controller

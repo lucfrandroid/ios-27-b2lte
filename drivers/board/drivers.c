@@ -39,6 +39,7 @@ extern void hakios_mali_init(void);             /* bsd/dev/board/mali.c */
 extern void hakios_s10_audio_init(void);        /* bsd/dev/board/s10_audio.c */
 extern void hakios_s10_mic_init(void);          /* bsd/dev/board/s10_mic.c */
 extern void hakios_s10_backlight_init(void);    /* bsd/dev/board/s10_backlight.c */
+extern void hakios_s10_sleep_init(void);        /* bsd/dev/board/s10_sleep.c */
 extern void hakios_s10_ssp_init(void);          /* bsd/dev/board/s10_ssp.c */
 extern void hakios_s10_haptic_init(void);       /* bsd/dev/board/s10_haptic.c */
 extern void hakios_s10_torch_init(void);        /* bsd/dev/board/s10_torch.c */
@@ -59,6 +60,7 @@ touch_controller_init(void)
 	if (b != NULL && b->name != NULL && strcmp(b->name, "beyond1lte") == 0) {
 		hakios_sec_ts_init();
 		hakios_sec_keys_init();
+		hakios_s10_sleep_init();        /* boot-arg syssleep=N: the system's sleep (after the keys, one of which wakes it) */
 		return;
 	}
 	if (hakios_board_has(HAKIOS_HAS_TOUCH_FT3658U)) {

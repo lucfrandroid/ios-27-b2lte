@@ -294,7 +294,7 @@ button_unread(const struct peripheral *p, struct button *b)
 
 /*
  * The system's sleep (osfmk/arm64/psci_smp.c psci_smp_sleep_boot_cpu()): the boot processor, the only one left, looks at
- * the power button ten times a second, with no thread and its interrupts off -- a read of the bus, under the bus's spin
+ * the power button twenty times a second, with no thread and its interrupts off -- a read of the bus, under the bus's spin
  * lock, which no processor that has gone can be holding. A press wakes the system; the poll thread then says it, so that
  * the screen comes on (the press may be over by the time the thread runs again).
  */

@@ -50,6 +50,20 @@ psci_smp_phys_id_of(uint64_t midr, uint64_t mpidr)
 extern void             psci_smp_cpu_sleep(void) __dead2;
 extern void             psci_smp_sleep_boot_cpu(void) __dead2;
 extern uint64_t         psci_sleep_wake_at;
+extern uint32_t         psci_sleep_test_s;      /* a wake after so many seconds of the next sleep; 0: boot-arg sleep_wake_after's */
+extern uint32_t         psci_sleep_count;       /* the system's sleeps so far */
+
+/*
+ * What a board adds to the sleep (drivers/board/s10_sleep.c); NULL without. The cores by the firmware's number. All are
+ * called with interrupts off, one core at a time.
+ */
+struct psci_sleep_board {
+	void (*core_off)(uint32_t psci_id);     /* on the core that goes, before CPU_OFF */
+	void (*core_on)(uint32_t psci_id);      /* on it again, once it is back */
+	bool (*core_powered)(uint32_t psci_id); /* asked by the boot processor, for the cores that went */
+	bool (*power_key)(void);                /* held now */
+};
+extern const struct psci_sleep_board *psci_sleep_board;
 
 /* osfmk/arm64/gic_v3_irq.c */
 extern void             gic_v3_irq_signal(uint32_t phys_id);

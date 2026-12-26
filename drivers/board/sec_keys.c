@@ -36,6 +36,19 @@ key_down(unsigned k)
 	return (*(volatile uint32_t *)(gpio + keys[k].data) & keys[k].bit) == 0;
 }
 
+/*
+ * The system's sleep (s10_sleep.c, arch/arm64/kernel/psci_smp.c): the boot processor, alone and with its interrupts off,
+ * looks at the power button. A press wakes the system, and the poll thread then says it, so that the screen comes on.
+ */
+extern volatile bool hakios_buttons_woke;       /* buttons.c */
+bool hakios_sec_keys_power_down(void);
+
+bool
+hakios_sec_keys_power_down(void)
+{
+	return gpio != NULL && key_down(0);
+}
+
 static void
 sec_keys_thread(__unused void *arg, __unused wait_result_t wr)
 {
@@ -47,6 +60,15 @@ sec_keys_thread(__unused void *arg, __unused wait_result_t wr)
 	}
 	for (;;) {
 		sleep_ms(16);
+		if (hakios_buttons_woke) {
+			hakios_buttons_woke = false;
+			/* over before this thread ran again: said here. One still held is seen by the looks that follow */
+			if (!key_down(0) && !stable[0]) {
+				hakios_say("sec_keys: power, to wake the system\n");
+				hakios_touch_post(HAKIOS_BUTTON_DOWN, HAKIOS_BUTTON_LOCK, 0, 0);
+				hakios_touch_post(HAKIOS_BUTTON_UP, HAKIOS_BUTTON_LOCK, 0, 0);
+			}
+		}
 		for (unsigned k = 0; k < 4; k++) {
 			bool down = key_down(k);
 

@@ -55,6 +55,36 @@ s10_battery_view(const uint16_t r[BAT_REGS], struct s10_battery_view *v)
 }
 
 /*
+ * The battery's thermistor: tenths of a degree from the ADC's 12 bits, by the table of the phone's device tree
+ * (battery,temp_table_adc and _data: 90 to -20 degrees, 5 a step). S10_NO_TEMPERATURE outside it: open, shorted or not read.
+ */
+#define S10_NO_TEMPERATURE      (-2730)
+
+static inline int
+s10_battery_decidegrees(int adc)
+{
+	static const uint16_t table[] = { 0x148, 0x17a, 0x1b5, 0x1f8, 0x249, 0x2a8, 0x314, 0x392, 0x423, 0x4c8, 0x57f, 0x648,
+		0x724, 0x80a, 0x8f3, 0x979, 0xabb, 0xb93, 0xc51, 0xcf9, 0xd8b, 0xe06, 0xe69 };
+
+	for (unsigned i = 1; adc >= table[0] && i < sizeof(table) / sizeof(table[0]); i++) {
+		if (adc <= table[i]) {
+			return 900 - 50 * (int)i + 50 * (table[i] - adc) / (table[i] - table[i - 1]);
+		}
+	}
+	return S10_NO_TEMPERATURE;
+}
+
+/*
+ * Whether the charger may go on: from 0 to 45 degrees, and once stopped only from 2 to 43. Samsung's own limits are 0 and
+ * 50 (the device tree's temp_high_threshold_normal). Not measured is no.
+ */
+static inline bool
+s10_battery_may_charge(int decidegrees, bool before)
+{
+	return before ? decidegrees >= 0 && decidegrees <= 450 : decidegrees >= 20 && decidegrees <= 430;
+}
+
+/*
  * The S2MPS19's clock (Samsung's rtc-s2mps19.c): { second, minute, hour, day of the week, day, month, year }, binary, the
  * hour's bit 6 only "afternoon", the year from 2000, in UTC as Android keeps it. Seconds since 1970, or 0 for what is no
  * date, or one before EARLIEST or more than ten years past it.

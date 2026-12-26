@@ -5,14 +5,17 @@
  *
  * Ported from the old iOS port (beyond2lte-ios-refactor, drivers/battery/B2LBattery.h, BSD-2-Clause, B1L-0354/0355), which
  * read these registers on the phone; what they mean is Samsung's max77705_fuelgauge.c and max77705_charger.c, read as data.
- * The one message sent is: START, address, a register's number, a repeated START, address, its bytes read, STOP. NO VALUE IS
- * EVER WRITTEN TO THE GAUGE OR THE CHARGER; the registers that are cleared by reading them are not among these. The charger
- * goes on as S-Boot set it. The one thing written is the USB-C port's D+/D- switch, below.
+ * The registers that are cleared by reading them are not among these. NOTHING IS WRITTEN TO THE GAUGE, and to the charger one
+ * thing, with s10_battery=2: its watchdog is answered. S-Boot leaves that watchdog on; unanswered it switches the charger off
+ * some minutes after the start (charger state b), cable or not. Voltage and currents stay as S-Boot set them. It is answered
+ * only while the battery's thermistor is read and says 0 to 45 degrees, so that whatever stops this thread, the thermistor or
+ * the kernel also stops the charging. The other thing written is the USB-C port's D+/D- switch, below.
  *
  * The bus (gpm12-0 SCL, gpm13-0 SDA, by hand) is also the vibration motor's (s10_haptic.c): one lock, held for one message.
  *
  * Boot-arg:
  *   s10_battery=1   on (default off: nothing read). The loader's battery=0 stays: that is a Qualcomm phone's.
+ *   s10_battery=2   also the battery's temperature, and the charger kept on by it
  */
 #include <kern/thread.h>
 #include <libkern/libkern.h>
@@ -39,6 +42,68 @@ static const struct {
 	[BAT_CONFIG] = { GAUGE, 0x1d, 2 }, [BAT_FULL] = { GAUGE, 0x35, 2 }, [BAT_INT_OK] = { CHARGER, 0xb2, 1 },
 	[BAT_DTLS1] = { CHARGER, 0xb4, 1 },
 };
+
+/*
+ * The ADC (Samsung's exynos_adc.c, "v3"; device tree adc@15C40000) and its clock in CMU_CMGP (cal-if's cmucal-sfr.c). The
+ * battery's thermistor is input 4 (io-channels of the battery's node, "adc-temp"). The device tree names no sensor hub to
+ * share it with. Its interrupt is not taken: it is looked at.
+ */
+#define ADC_PA          0x15C40000ULL
+#define ADC_CON1        0x00u           /* bit 0 starts, 2 then 1 reset it */
+#define ADC_CON2        0x04u           /* bits 6:4 the time, 3:0 the input */
+#define ADC_DAT         0x08u
+#define ADC_INT_EN      0x10u
+#define ADC_INT_ST      0x14u
+#define ADC_BATTERY     4u
+#define CMU_CMGP_PA     0x15C00000ULL
+#define CMU_ADC_GATE    0x2004u         /* bit 20: by hand, bit 21: then open */
+#define CMU_ADC_QCH     0x3008u
+#define CHG_CNFG_06     0xBDu           /* bits 1:0 WDTCLR: 01 answers the watchdog */
+
+static uint32_t battery_level;          /* the boot-arg */
+static volatile uint8_t *adc;
+
+/* One conversion, or -1 */
+static int
+adc_read(unsigned input)
+{
+	int value = -1;
+
+	s10_wr(adc, ADC_CON1, 1u << 2);
+	s10_wr(adc, ADC_CON1, 1u << 1);
+	s10_wr(adc, ADC_CON2, 6u << 4 | input);
+	s10_wr(adc, ADC_INT_EN, 1);
+	s10_wr(adc, ADC_CON1, s10_rd(adc, ADC_CON1) | 1);
+	for (unsigned i = 0; i < 100 && value < 0; i++) {
+		spin_us(10);
+		if (s10_rd(adc, ADC_INT_ST) & 1) {
+			value = (int)(s10_rd(adc, ADC_DAT) & 0xfff);
+			s10_wr(adc, ADC_INT_ST, 1);
+		}
+	}
+	s10_wr(adc, ADC_CON2, s10_rd(adc, ADC_CON2) & ~(7u << 4));
+	s10_wr(adc, ADC_INT_EN, 0);
+	return value;
+}
+
+/* The mean of five without the highest and the lowest, as Samsung's; -1 if one of them failed */
+static int
+battery_adc(void)
+{
+	int all = 0, most = 0, least = 0xfff;
+
+	for (unsigned i = 0; i < 5; i++) {
+		int v = adc_read(ADC_BATTERY);
+
+		if (v < 0) {
+			return -1;
+		}
+		all += v;
+		most = MAX(most, v);
+		least = MIN(least, v);
+	}
+	return (all - most - least) / 3;
+}
 
 static struct s10_i2c bus = { .off = { 0x180, 0x1A0 }, .pin = { 0, 0 } };       /* gpm12-0, gpm13-0 */
 
@@ -111,6 +176,36 @@ switch_read(void)
 	return -1;
 }
 
+static bool
+watchdog_answer(void)
+{
+	const uint8_t at = CHG_CNFG_06;
+	uint8_t out[2] = { CHG_CNFG_06, 0 };
+
+	if (max_transfer(CHARGER, &at, 1, &out[1], 1) != S10_I2C_OK) {
+		return false;
+	}
+	out[1] = (out[1] & ~3u) | 1;
+	return max_transfer(CHARGER, out, sizeof(out), NULL, 0) == S10_I2C_OK;
+}
+
+static void
+adc_open(void)
+{
+	volatile uint8_t *cmu = (volatile uint8_t *)ml_io_map(CMU_CMGP_PA, 0x4000);
+	uint32_t gate, qch;
+
+	if (cmu == NULL) {
+		return;
+	}
+	gate = s10_rd(cmu, CMU_ADC_GATE);
+	qch = s10_rd(cmu, CMU_ADC_QCH);
+	hakios_say("s10_battery: the thermistor's ADC: clock gate %08x, QCH %08x\n", gate, qch);
+	if ((gate & 1u << 20) == 0 || (gate & 1u << 21) != 0) {        /* (closed by hand: a read would not come back) */
+		adc = (volatile uint8_t *)ml_io_map(ADC_PA, 0x1000);
+	}
+}
+
 int redwood_max77705_usb_cable(void);
 int
 redwood_max77705_usb_cable(void)
@@ -152,10 +247,14 @@ s10_battery_thread(__unused void *arg, __unused wait_result_t result)
 {
 	struct s10_battery_view v, said = { .percent = -1 };
 	unsigned failures = 0;
+	bool may = false, told = false;
 
+	if (battery_level >= 2) {
+		adc_open();
+	}
 	for (;; sleep_ms(EVERY_MS)) {
 		uint16_t r[BAT_REGS];
-		int e = look(r);
+		int e = look(r), raw = -1, temperature = S10_NO_TEMPERATURE;
 
 		if (e != S10_I2C_OK || !s10_battery_view(r, &v)) {
 			failures++;
@@ -169,6 +268,24 @@ s10_battery_thread(__unused void *arg, __unused wait_result_t result)
 			continue;
 		}
 		failures = 0;
+		if (battery_level >= 2) {
+			bool was = may;
+
+			raw = adc != NULL ? battery_adc() : -1;
+			temperature = s10_battery_decidegrees(raw);
+			if (temperature != S10_NO_TEMPERATURE) {
+				v.centi_c = temperature * 10;
+			}
+			may = s10_battery_may_charge(temperature, may || !told);
+			if (may && v.external && !watchdog_answer()) {
+				hakios_say("s10_battery: the charger's watchdog was not answered\n");
+			}
+			if (may != was || !told) {
+				hakios_say("s10_battery: the battery is at %d tenths of a degree (ADC %d): the charger %s\n", temperature,
+				    raw, may ? "is kept on" : "is left to its watchdog, which stops it");
+			}
+			told = true;
+		}
 		struct hakios_battery_state b = {
 			.size = sizeof(b), .percent_hundredths = v.percent * 100, .voltage_uv = v.mv * 1000, .current_ua = v.ma * 1000,
 			.temperature_hundredths = v.centi_c, .present = 1, .external = v.external, .status = v.status,
@@ -178,9 +295,9 @@ s10_battery_thread(__unused void *arg, __unused wait_result_t result)
 		hakios_battery_report(&b);
 		if (v.percent != said.percent || v.external != said.external || v.status != said.status) {
 			hakios_say("s10_battery: %d %%, %d mV, %d mA, %s, charger state %x; %d of %d mAh; temperature register %04x, "
-			    "CONFIG %04x: %s\n", v.percent, v.mv, v.ma, !v.external ? "on battery" : v.status == 4 ? "full" : "on a cable",
+			    "CONFIG %04x: %d hundredths of a degree\n", v.percent, v.mv, v.ma, !v.external ? "on battery" : v.status == 4 ? "full" : "on a cable",
 			    r[BAT_DTLS1] & 0xf, v.charge_mah, v.full_mah, r[BAT_TEMP], r[BAT_CONFIG],
-			    v.centi_c == -27300 ? "not measured by the gauge" : "measured by the gauge");
+			    v.centi_c);
 			said = v;
 		}
 	}
@@ -192,10 +309,9 @@ void
 hakios_s10_battery_init(void)
 {
 	const struct hakios_board *b = hakios_board();
-	uint32_t on = 0;
 	thread_t thread;
 
-	if (!PE_parse_boot_argn("s10_battery", &on, sizeof(on)) || on == 0 || b == NULL || b->name == NULL ||
+	if (!PE_parse_boot_argn("s10_battery", &battery_level, sizeof(battery_level)) || battery_level == 0 || b == NULL || b->name == NULL ||
 	    strcmp(b->name, "beyond1lte") != 0) {
 		return;
 	}

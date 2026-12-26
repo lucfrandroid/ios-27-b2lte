@@ -34,6 +34,18 @@ main(void)
 	memset(r, 0xff, sizeof(r));                                     /* nobody on the bus */
 	assert(!s10_battery_view(r, &v));
 
+	/* the thermistor's table: its ends, a point of it, between two, and what is no temperature */
+	assert(s10_battery_decidegrees(0x148) == 900 && s10_battery_decidegrees(0xe69) == -200);
+	assert(s10_battery_decidegrees(0x80a) == 250 && s10_battery_decidegrees(0x797) == 275);
+	assert(s10_battery_decidegrees(0x147) == S10_NO_TEMPERATURE && s10_battery_decidegrees(0xe6a) == S10_NO_TEMPERATURE);
+	assert(s10_battery_decidegrees(-1) == S10_NO_TEMPERATURE && s10_battery_decidegrees(0xfff) == S10_NO_TEMPERATURE);
+	for (int adc = 0x149; adc <= 0xe69; adc++) {
+		assert(s10_battery_decidegrees(adc) <= s10_battery_decidegrees(adc - 1));
+	}
+	assert(s10_battery_may_charge(250, false) && s10_battery_may_charge(450, true) && !s10_battery_may_charge(451, true));
+	assert(!s10_battery_may_charge(440, false) && !s10_battery_may_charge(-1, true) && !s10_battery_may_charge(10, false));
+	assert(!s10_battery_may_charge(S10_NO_TEMPERATURE, true) && !s10_battery_may_charge(S10_NO_TEMPERATURE, false));
+
 	/* the clock against the C library's, every 7 h 13 min 11 s of ten years; read on the phone in B1L-0207 */
 	const int64_t from = 1794960000;
 	assert(s10_rtc_epoch((const uint8_t[7]){ 39, 29, 0, 0, 13, 11, 26 }, 0x60000000) == 1794529779);

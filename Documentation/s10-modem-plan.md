@@ -172,7 +172,7 @@ present. None of it is documented. To answer it, a modem of that kind would have
 
 - **Data:** leave CommCenter aside. `en1` by `drivers/board/cell.c`: iOS treats it as a USB Ethernet adapter. No hook at all.
 - **SMS:** hook, as Jesvi does: `sms_bridge.m` in `imagent` puts texts into Messages and takes out those to send. It is written for
-  iOS 26 and its IMS program: to be adapted to 27.2 and to group 04. Before that, a text shown by a small tool is proof enough.
+  iOS 16.5 and its IMS program: to be adapted to 27.2 and to group 04. Before that, a text shown by a small tool is proof enough.
 
 ## The quickest road
 

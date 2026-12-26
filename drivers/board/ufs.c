@@ -1396,7 +1396,7 @@ static const struct cdevsw ufs_cdevsw = {
  * so twenty seconds here is well inside both. Nothing else of the way out has happened yet: the
  * GPU, the DSPs and this kernel's transfer list are still as the run had them.
  */
-extern void apfs_rw_sync_all(void);    /* fs/apfs/apfs_rw.c */
+extern bool apfs_rw_sync_all(void);    /* fs/apfs/apfs_rw.c */
 
 /*
  * The starts of this kernel with the data volume that did not end well: counted in the first block past the volume, before
@@ -1486,46 +1486,45 @@ ufs_starts_allow(void)
 void
 hakios_var_orderly_end(void)
 {
-	apfs_rw_sync_all();
+	(void)apfs_rw_sync_all();
 	ufs_starts_good();
 }
 
 /*
- * ... or to sleep (GenericARMPE.cpp): the same, in a thread of its own waited for 5 s, so that a volume that is written
- * without end does not hold the sleep up. What is not committed then is still in memory, which stays on.
+ * ... or to sleep (GenericARMPE::sleepKernel()), with every program stopped: before that they write faster than it ends.
+ * In a thread of its own waited for 5 s; false, and the system is not to sleep, if the changes are not all on the flash.
  */
-static volatile bool sleep_flushed;
+static volatile enum { SLEEP_FLUSH_NONE, SLEEP_FLUSH_RUNS, SLEEP_FLUSH_DONE, SLEEP_FLUSH_FAILED } sleep_flush;
 
 static void
 sleep_flush_thread(__unused void *arg, __unused wait_result_t wr)
 {
-	apfs_rw_sync_all();
-	sleep_flushed = true;
+	sleep_flush = apfs_rw_sync_all() ? SLEEP_FLUSH_DONE : SLEEP_FLUSH_FAILED;
 }
 
-void hakios_sleep_flush(void);
+bool hakios_sleep_flush(void);
 
-void
+bool
 hakios_sleep_flush(void)
 {
-	static bool running;
 	thread_t thread;
 	unsigned ms = 0;
 
-	if (running && !sleep_flushed) {
-		return;         /* the last one has not come to its end */
+	/* (one that has not come to its end is waited for again, not started twice) */
+	if (sleep_flush != SLEEP_FLUSH_RUNS) {
+		sleep_flush = SLEEP_FLUSH_RUNS;
+		if (kernel_thread_start(sleep_flush_thread, NULL, &thread) != KERN_SUCCESS) {
+			sleep_flush = SLEEP_FLUSH_FAILED;
+			return false;
+		}
+		thread_deallocate(thread);
 	}
-	running = true;
-	sleep_flushed = false;
-	if (kernel_thread_start(sleep_flush_thread, NULL, &thread) != KERN_SUCCESS) {
-		sleep_flushed = true;
-		return;
-	}
-	thread_deallocate(thread);
-	for (; ms < 5000 && !sleep_flushed; ms += 10) {
+	for (; ms < 5000 && sleep_flush == SLEEP_FLUSH_RUNS; ms += 10) {
 		IOSleep(10);
 	}
-	printf("ufs: before the sleep the data volume %s (%u ms)\n", sleep_flushed ? "is committed" : "is NOT committed", ms);
+	printf("ufs: before the sleep the data volume %s (%u ms)\n", sleep_flush == SLEEP_FLUSH_DONE ? "is committed" :
+	    sleep_flush == SLEEP_FLUSH_RUNS ? "is NOT committed yet" : "COULD NOT be committed", ms);
+	return sleep_flush == SLEEP_FLUSH_DONE;
 }
 
 void

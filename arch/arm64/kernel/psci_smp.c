@@ -240,6 +240,17 @@ psci_smp_init(void)
 	}
 }
 
+/* A step of the system's sleep, with the counter's seconds since the phone started: they go on while the system sleeps. */
+void
+psci_sleep_say(const char *what)
+{
+	uint64_t ms = __builtin_arm_rsr64("CNTVCT_EL0") / (__builtin_arm_rsr64("CNTFRQ_EL0") / 1000);
+	char line[300];
+
+	snprintf(line, sizeof(line), "hakios: %llu.%03llu s: sleep: %s\n", ms / 1000, ms % 1000, what);
+	loader_log_line(line);
+}
+
 /* A processor other than the boot processor says how far it has come. */
 void
 psci_smp_cpu_reached(uint32_t stage)
@@ -258,8 +269,8 @@ psci_smp_cpu_running(void)
 			psci_sleep_board->core_on((uint32_t)psci_target(getCpuDatap()->cpu_phys_id));
 		}
 		os_atomic_andnot(&psci_smp_slept, 1u << cpu_number(), release);
-		snprintf(line, sizeof(line), "hakios: sleep: cpu %d is back\n", cpu_number());
-		loader_log_line(line);
+		snprintf(line, sizeof(line), "cpu %d is back", cpu_number());
+		psci_sleep_say(line);
 	}
 	psci_smp_cpu_reached(PSCI_SMP_CPU_RUNNING);
 	/*
@@ -580,8 +591,8 @@ psci_smp_cpu_sleep(void)
 {
 	char line[60];
 
-	snprintf(line, sizeof(line), "hakios: sleep: cpu %d switches off\n", cpu_number());
-	loader_log_line(line);
+	snprintf(line, sizeof(line), "cpu %d switches off", cpu_number());
+	psci_sleep_say(line);
 	os_atomic_or(&psci_smp_slept, 1u << cpu_number(), release);
 	/* (before the token: the next core goes only once it is there, so they do this one at a time) */
 	if (psci_sleep_board != NULL) {
@@ -655,7 +666,7 @@ psci_smp_sleep_boot_cpu(void)
 	const char *reason = NULL;
 	char line[256];
 
-	loader_log_line("hakios: sleep: the boot processor is the last one\n");
+	psci_sleep_say("the boot processor is the last one");
 	/* the others have said they go (quiesceCPU); the firmware says when they have gone, if it can tell at all */
 	for (int cpu = 0; cpu <= ml_get_max_cpu_number(); cpu++) {
 		cpu_data_t *other = cpu_datap(cpu);
@@ -694,12 +705,12 @@ psci_smp_sleep_boot_cpu(void)
 	if (after != 0) {
 		test_at = now + (uint64_t)after * frequency;
 	}
-	snprintf(line, sizeof(line), "hakios: sleep: the system sleeps (%u processor%s still on, mask 0x%x); it wakes for the power button%s%s\n",
+	snprintf(line, sizeof(line), "the system sleeps (%u processor%s still on, mask 0x%x); it wakes for the power button%s%s",
 	    others_on, others_on == 1 ? "" : "s", on_mask, wake_at != 0 ? ", the wake asked for" : "", test_at != 0 ? ", sleep_wake_after" : "");
-	loader_log_line(line);
+	psci_sleep_say(line);
 	if (wake_at != 0) {
-		snprintf(line, sizeof(line), "hakios: sleep: the wake asked for is in %llu s\n", (wake_at - now) / frequency);
-		loader_log_line(line);
+		snprintf(line, sizeof(line), "the wake asked for is in %llu s", (wake_at - now) / frequency);
+		psci_sleep_say(line);
 	}
 
 	gic_v3_irq_sleep_enter();
@@ -757,11 +768,11 @@ psci_smp_sleep_boot_cpu(void)
 	 * should not have -- the first one's highest pending interrupt (ICC_HPPIR1_EL1, 1023: none) and ISR_EL1 (I 0x80,
 	 * F 0x40) say what.
 	 */
-	snprintf(line, sizeof(line), "hakios: sleep: awake after %llu.%01llu s and %u looks: %s; %u WFIs ended early "
-	    "(the first with interrupt %llu pending, ISR 0x%llx); %u other interrupts taken (the last %llu)\n",
+	snprintf(line, sizeof(line), "awake after %llu.%01llu s and %u looks: %s; %u WFIs ended early "
+	    "(the first with interrupt %llu pending, ISR 0x%llx); %u other interrupts taken (the last %llu)",
 	    (now - began) / frequency, (now - began) * 10 / frequency % 10, looks, reason, early, pending & 0xffffff, isr,
 	    others, other);
-	loader_log_line(line);
+	psci_sleep_say(line);
 	arm_init_cpu(cdp, 0);
 	panic("arm_init_cpu() came back on waking");
 }

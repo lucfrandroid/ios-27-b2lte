@@ -1,6 +1,21 @@
 # Open questions: the Galaxy S10's sleep (`syssleep=`)
 
-Nothing here has run on the phone yet. The generic part (`arch/arm64/kernel/psci_smp.c`) slept seven times in a row on
+## What boot-hw60 showed (`syssleep=2`, `kern.hakios.sleep=10`)
+
+- The data volume was written while every program still ran: they write faster than it ends, so 5 s were never enough. It is
+  now written once the root domain has stopped the programs (`GenericARMPE::sleepKernel()`), and a sleep whose data are not
+  on the flash is given up: the system wakes.
+- The recording ends 7.6 s in, at "PMRD: tasks suspend": the sleep went on past the failed write. Whether the processors
+  went off and came back is not recorded.
+- The phone panicked later, right after the lock screen showed. The text is lost, **the cause is not known**. One panic
+  that the code allows there: "Sleep/Wake hang detected", the root domain's own watchdog, 35 s after a wake that does not
+  come to its end.
+- A forced restart by the keys clears the log in memory. `panic_twrp=1` has a panic restart into TWRP by itself, where
+  `/proc/last_kmsg` has it. A phone that hangs without a panic still leaves nothing.
+
+## Before that
+
+Nothing here has slept on the phone for certain. The generic part (`arch/arm64/kernel/psci_smp.c`) slept seven times in a row on
 another phone, with a GICv3 and Qualcomm's firmware; the S10 has a GIC-400 and Samsung's.
 
 ## What happens today with the screen off (from the code; no log of ours has a minute of it)

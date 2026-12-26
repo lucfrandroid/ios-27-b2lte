@@ -96,11 +96,13 @@ sleep_thread(void *arg, __unused wait_result_t wr)
 	psci_sleep_test_s = (uint32_t)(uintptr_t)arg;
 	hakios_sleep_asked = true;
 	answer = hakios_system_sleep();
-	for (int i = 0; i < 600 && answer == 0 && psci_sleep_count == before; i++) {
+	/* (GenericARMPE::sleepKernel() takes it back once the system has slept, or has given it up) */
+	for (int i = 0; i < 600 && answer == 0 && hakios_sleep_asked; i++) {
 		sleep_ms(100);
 	}
 	if (psci_sleep_count == before) {
-		hakios_say("s10_sleep: the system did not sleep within a minute (0x%x): not asked any more\n", answer);
+		hakios_say("s10_sleep: the system did not sleep (0x%x, %s): not asked any more\n", answer,
+		    hakios_sleep_asked ? "a minute has gone" : "given up");
 	}
 	hakios_sleep_asked = false;
 	psci_sleep_test_s = 0;

@@ -2568,12 +2568,13 @@ apfs_rw_sync(mount_t mp, __unused int waitfor, __unused vfs_context_t ctx)
 	return rw_commit(RM(mp), true);
 }
 
-void
+/* Every change of every volume on the flash. It ends only once nobody writes any more; false: some could not be written. */
+bool
 apfs_rw_sync_all(void)
 {
 	for (;;) {
 		struct apfs_rwmount *rm;
-		bool any = false;
+		bool any = false, broken = false;
 
 		lck_mtx_lock(&apfs_rw_list_lock);
 		for (rm = apfs_rw_mounts; rm != NULL; rm = rm->rm_next) {
@@ -2581,13 +2582,14 @@ apfs_rw_sync_all(void)
 				any = true;
 				break;
 			}
+			broken |= rm->rm_dirty;
 		}
 		lck_mtx_unlock(&apfs_rw_list_lock);
 		if (!any) {
-			return;
+			return !broken;
 		}
 		if (rw_commit(rm, true) != 0) {
-			return;
+			return false;
 		}
 	}
 }

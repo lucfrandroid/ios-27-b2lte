@@ -270,7 +270,17 @@ int ufshc_write(uint8_t lun __unused, uint64_t offset __unused, const uint8_t *s
 int ufshc_flush(uint8_t lun __unused) { return 0; }
 /* Settings' disk0 (BoardMedia.cpp) and the data volume's last commit (fs/apfs/apfs_rw.c): neither is here */
 int hakios_media_publish(const char *bsd_name __unused, uint64_t bytes __unused, uint32_t block_size __unused, int major __unused, int minor __unused) { return 0; }
-void apfs_rw_sync_all(void) {}
+static volatile bool volume_busy, volume_fails;
+static unsigned volume_syncs;
+bool
+apfs_rw_sync_all(void)
+{
+	volume_syncs++;
+	while (volume_busy) {
+		usleep(1000);
+	}
+	return !volume_fails;
+}
 
 static void
 partition(uint32_t index, const char *name, uint32_t block_size, uint64_t blocks, uint64_t start_lba, uint8_t flags)
@@ -1124,6 +1134,21 @@ read_ahead_by_its_threads(void)
 	CHECK(logged("ufs: now: 8 requests that do not wait served by this driver's threads"), "reported: %s", log_text);
 }
 
+/* The system sleeps only with the data volume on the flash; one still being written is waited for again, not started twice. */
+static void
+sleep_only_when_committed(void)
+{
+	CHECK(hakios_sleep_flush() && logged("is committed"), "committed: %s", log_text);
+	volume_fails = true;
+	CHECK(!hakios_sleep_flush() && logged("COULD NOT be committed"), "a volume that fails: %s", log_text);
+	volume_fails = false;
+	volume_busy = true;
+	CHECK(!hakios_sleep_flush() && logged("is NOT committed yet"), "one that does not end: %s", log_text);
+	CHECK(!hakios_sleep_flush() && volume_syncs == 3, "asked once: %u", volume_syncs);
+	volume_busy = false;
+	CHECK(hakios_sleep_flush(), "committed after all: %s", log_text);
+}
+
 /* ufs_workers=0: each request served in the thread that asks, done when the call returns, as before */
 static void
 no_threads(void)
@@ -1265,6 +1290,7 @@ main(int argc, char **argv)
 		{ "a_unit_not_known", a_unit_not_known, 1 }, { "writing_has_its_list_out", writing_has_its_list_out, 1 },
 		{ "a_read_while_the_list_goes_back", a_read_while_the_list_goes_back, 1 },
 		{ "read_ahead_by_its_threads", read_ahead_by_its_threads, 1 }, { "no_threads", no_threads, 1 },
+		{ "sleep_only_when_committed", sleep_only_when_committed, 1 },
 		{ "a_request_that_waits", a_request_that_waits, 1 }, { "reference_names", reference_names, 1 }, { "the_writes_own_checks", the_writes_own_checks, 1 },
 		{ "reads_short_of_a_block", reads_short_of_a_block, 1 }, { "reads_that_follow", reads_that_follow, 1 }, { "its_devices", its_devices, 1 },
 		{ "window_of_userdata", window_of_userdata, 1 }, { "window_must_be_right", window_must_be_right, 11 },

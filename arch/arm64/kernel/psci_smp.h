@@ -52,6 +52,7 @@ extern void             psci_smp_sleep_boot_cpu(void) __dead2;
 extern uint64_t         psci_sleep_wake_at;
 extern uint32_t         psci_sleep_test_s;      /* a wake after so many seconds of the next sleep; 0: boot-arg sleep_wake_after's */
 extern uint32_t         psci_sleep_count;       /* the system's sleeps so far */
+extern void             psci_sleep_say(const char *what);       /* a step of it in the log, with its time */
 
 /*
  * What a board adds to the sleep (drivers/board/s10_sleep.c); NULL without. The cores by the firmware's number. All are

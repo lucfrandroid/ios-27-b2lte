@@ -42,7 +42,8 @@ bool hakios_cpus_ready;
 /* a sleep a board's driver asks for, with syssleep=2 (drivers/board/s10_sleep.c) */
 bool hakios_sleep_asked;
 int hakios_system_sleep(void);
-void hakios_sleep_flush(void);                 /* drivers/board/ufs.c */
+bool hakios_sleep_flush(void);                 /* drivers/board/ufs.c */
+void psci_sleep_say(const char * what);
 extern uint64_t psci_sleep_wake_at;
 void gic_v3_irq_signal(uint32_t phys_id);
 uint64_t ml_get_hwclock(void);
@@ -186,9 +187,9 @@ GenericARMCPU::haltCPU(void)
 	char line[100];
 
 	/* (IOCPUSleepKernel(), for each processor before processor_sleep(): the loader's log has where a sleep got to) */
-	snprintf(line, sizeof(line), "hakios: sleep: cpu %u to go%s\n", (unsigned)getCPUNumber(),
+	snprintf(line, sizeof(line), "cpu %u to go%s", (unsigned)getCPUNumber(),
 	    getCPUNumber() == (UInt32)boot_cpu_id ? ", the boot processor, last" : "");
-	loader_log_line(line);
+	psci_sleep_say(line);
 	if (getCPUNumber() != (UInt32)boot_cpu_id) {
 		processor_exit(machProcessor);
 	}
@@ -220,6 +221,7 @@ public:
 	virtual bool getMachineName(char * name, int maxLength) APPLE_KEXT_OVERRIDE;
 	virtual long getGMTTimeOfDay(void) APPLE_KEXT_OVERRIDE;
 	virtual void setGMTTimeOfDay(long secs) APPLE_KEXT_OVERRIDE;
+	virtual void sleepKernel(void) APPLE_KEXT_OVERRIDE;
 };
 
 #define super IODTPlatformExpert
@@ -551,14 +553,36 @@ wakeSetting(OSObject * target, const OSSymbol * type, OSObject * value, uintptr_
 	return kIOReturnSuccess;
 }
 
-/* The system is going to sleep: the data volume's last changes go to the flash first. */
+/* The steps of the sleep and of the wake that the root domain tells of. */
 static IOReturn
 sleepInterest(void *, void *, UInt32 type, IOService *, void *, vm_size_t)
 {
-	if (type == kIOMessageSystemWillSleep) {
-		hakios_sleep_flush();
+	const char * step = type == kIOMessageSystemWillSleep ? "asked for: the programs are told" :
+	    type == kIOMessageSystemWillPowerOn ? "waking: the drivers go on" :
+	    type == kIOMessageSystemHasPoweredOn ? "over: the programs go on" : NULL;
+
+	if (step != NULL) {
+		psci_sleep_say(step);
 	}
 	return kIOPMAckImplied;
+}
+
+/*
+ * The root domain's last step, the programs and the drivers stopped: the data volume's last changes go to the flash, and
+ * the processors off. Coming back without having slept is, to the root domain, a wake: that is how a sleep is given up.
+ */
+void
+GenericARMPE::sleepKernel(void)
+{
+	psci_sleep_say("the programs are stopped: the data volume is written");
+	if (hakios_sleep_flush()) {
+		super::sleepKernel();
+		psci_sleep_say("the processors are back");
+	} else {
+		psci_sleep_say("GIVEN UP, the data volume is not all on the flash: the system wakes");
+		IOService::getPMRootDomain()->reset_watchdog_timer();   /* (IOCPUSleepKernel() starts it anew for the wake) */
+	}
+	hakios_sleep_asked = false;     /* one sleep for each time it is asked */
 }
 
 static void
@@ -578,7 +602,7 @@ registerWakeSettings(void)
 	}
 	if (PE_parse_boot_argn("syssleep", &syssleep, sizeof(syssleep)) && syssleep != 0 &&
 	    registerPrioritySleepWakeInterest(sleepInterest, NULL) == NULL) {
-		IOLog("GenericARMPE: the data volume is not written before the system sleeps\n");
+		IOLog("GenericARMPE: the steps of the system's sleep are not told\n");
 	}
 	for (uintptr_t i = 0; i <= kWakeKinds; i++) {
 		const OSSymbol * one[2] = { OSSymbol::withCString(names[i]), NULL };
@@ -608,6 +632,10 @@ scheduledWake(void)
 	uint64_t interval;
 
 	for (int i = 0; i < kWakeKinds; i++) {
+		/* (one that came while the system was awake: the kernel is not told when it is over, and would wake at once) */
+		if (gWakeUTC[i] < now - 60) {
+			gWakeUTC[i] = 0;
+		}
 		if (gWakeUTC[i] != 0 && (earliest == 0 || gWakeUTC[i] < earliest)) {
 			earliest = gWakeUTC[i];
 		}

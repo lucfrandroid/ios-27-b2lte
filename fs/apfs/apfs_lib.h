@@ -54,6 +54,7 @@ apfs_ticks(void)
 #include <sys/systm.h>
 #include <libkern/libkern.h>
 #include <kern/kalloc.h>
+__private_extern__ void qsort(void *a, size_t n, size_t es, int (*cmp)(const void *, const void *));
 #define apfs_alloc(n)        kalloc_data((vm_size_t)(n), Z_WAITOK | Z_ZERO)
 #define apfs_free(p, n)      kfree_data((p), (vm_size_t)(n))
 #define apfs_log(...)        printf("apfs: " __VA_ARGS__)

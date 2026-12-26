@@ -167,7 +167,7 @@ int apfs_w_commit(struct apfs_w *w);
 /* Deferred commits on or off; a deferred commit's writes taken (NULL: none), written, and said to be done */
 void apfs_w_set_deferred(struct apfs_w *w, bool on);
 struct apfs_wiolist *apfs_w_take_io(struct apfs_w *w);
-int apfs_w_io_write(const struct apfs_dev *dev, uint32_t bs, const struct apfs_wiolist *l);
+int apfs_w_io_write(const struct apfs_dev *dev, uint32_t bs, struct apfs_wiolist *l);
 void apfs_w_io_done(struct apfs_w *w, struct apfs_wiolist *l, int err);
 
 /* A virtual object identifier, from the container's nx_next_oid */

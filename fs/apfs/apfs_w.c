@@ -1281,9 +1281,21 @@ apfs_w_take_io(struct apfs_w *w)
 	return l;
 }
 
-/* The blocks before the superblock, a flush, the superblock's, a flush: the order that keeps the last checkpoint whole */
+static int
+io_order(const void *a, const void *b)
+{
+	const struct apfs_wio *x = a, *y = b;
+
+	return x->addr < y->addr ? -1 : x->addr > y->addr;
+}
+
+/*
+ * The blocks before the superblock, a flush, the superblock's, a flush: the order that keeps the last checkpoint whole.
+ * Those before it go out in the order of their addresses (each is written once): a transaction's new blocks lie side by
+ * side, and one after the other they were a request each.
+ */
 int
-apfs_w_io_write(const struct apfs_dev *dev, uint32_t bs, const struct apfs_wiolist *l)
+apfs_w_io_write(const struct apfs_dev *dev, uint32_t bs, struct apfs_wiolist *l)
 {
 	const uint32_t most = 64;       /* blocks one write takes, when they lie one after another */
 	uint8_t *run = apfs_alloc((size_t)most * bs);
@@ -1292,6 +1304,7 @@ apfs_w_io_write(const struct apfs_dev *dev, uint32_t bs, const struct apfs_wioli
 	if (run == NULL) {
 		return ENOMEM;
 	}
+	qsort(l->v, l->super_from, sizeof(*l->v), io_order);
 	for (uint32_t i = 0; i < l->n && err == 0;) {
 		uint32_t j = i + 1;
 

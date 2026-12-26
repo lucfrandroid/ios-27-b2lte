@@ -144,6 +144,8 @@ cmd_repack(const char *path)
 }
 
 static int fd_dev;
+static unsigned long long n_writes, n_written;  /* the device's requests, and the blocks in them */
+static unsigned long long c_commits, c_writes, c_written;       /* of them, those of the deferred commits */
 
 static int
 dev_read(void *ctx, uint64_t off, void *buf, size_t len)
@@ -156,6 +158,8 @@ static int
 dev_write(void *ctx, uint64_t off, const void *buf, size_t len)
 {
 	(void)ctx;
+	n_writes++;
+	n_written += len / BS;
 	return pwrite(fd_dev, buf, len, (off_t)off) == (ssize_t)len ? 0 : EIO;
 }
 
@@ -1263,7 +1267,18 @@ cmd_ops2(const char *path, int n, uint32_t seed, int per)
 				printf("ops2: stopped before commit %d went out, after %d operations\n", commits, op);
 				return 0;
 			}
+			c_commits++;
+			c_writes -= n_writes;
+			c_written -= n_written;
 			err = apfs_w_io_write(&w.dev, w.bs, l);
+			c_writes += n_writes;
+			c_written += n_written;
+			for (uint32_t x = 1; x < l->super_from; x++) {
+				if (l->v[x - 1].addr >= l->v[x].addr) {
+					fprintf(stderr, "a commit's writes are not each of a block of its own, in order\n");
+					return 1;
+				}
+			}
 			apfs_w_io_done(&w, l, err);
 			if (err != 0) {
 				fprintf(stderr, "io write: %d\n", err);
@@ -1320,6 +1335,9 @@ cmd_ops2(const char *path, int n, uint32_t seed, int per)
 			links += I2[i].used && I2[i].nlink > 1;
 		}
 		printf("ops2: %d done; %d orphans left, %d files with several names\n", n, orphans, links);
+		if (c_commits != 0) {
+			printf("ops2: %llu deferred commits: %llu writes of %llu blocks\n", c_commits, c_writes, c_written);
+		}
 	}
 	return 0;
 }

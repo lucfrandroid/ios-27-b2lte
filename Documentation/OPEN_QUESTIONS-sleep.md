@@ -69,7 +69,99 @@
 - The driver asks `cpu_data` at each signal now (`gic_v3_irq.c`; the scenario `v2_signals_the_boot_core` fails without it).
 - By the code this held from every boot, not only in the sleep: cpu 0 never went into WFI when idle (`cpu_idle()`), and took
   no cross-call. **Not measured: what the fix changes awake** (heat, battery, speed).
-- hw64's panic may be the same one: not known. The cores' way off and back has still never run on this phone.
+- hw64's panic may be the same one: not known.
+
+## What boot-hw70 showed (the same): it slept and woke
+
+| [M] Time | Step |
+|---|---|
+| 202.623 s | asked for; the programs are told |
+| 207.627 s | the programs are stopped (5.0 s: most likely XNU's own sync, whose wait seems to end there; not proven) |
+| 220.550 s | the volume is committed: 12923 ms, 272860 KB in 7027 writes, 21 MB/s |
+| 220.557 s | asleep, every other core off (mask 0x0): `CPU_OFF` does take their power |
+| 230.558 s | the test's 10 s are over, after 200 looks |
+| 230.635 s | the programs go on, all cores back: 77 ms |
+
+- The screen came back on the power key, Wi-Fi's counters moved, the USB console answered, no panic.
+- iOS had asked for a wake 177 s later. So the way of a timed wake is there, but no sleep has ended by one yet.
+- After the wake the sensor hub stopped answering (`s10_ssp: command a1: no answer`, then standby for the rest of the run).
+  It has done so without a sleep too, so the sleep is not shown to be the cause.
+
+## Plan: the sleep in daily use
+
+Nothing in this section is written yet. `syssleep` stays off by default.
+
+### 1. iOS sleeps by itself, screen off
+
+- `syssleep=1` already accepts powerd's requests. **It has never run on this phone.** By the note in `0003-iokit.patch`,
+  they come within seconds of the screen going off.
+- The screen goes off by the side key only: `inject_backlight.c` puts the idle timer off by a day. That stays until the
+  sleep can be trusted.
+- New level `syssleep=3`: as 1, but refused with a cable in, or when the charger cannot be read. In
+  `checkSystemSleepAllowed()`, next to the two conditions there, from the last reading of `s10_battery.c` (every 15 s, so
+  it can be 15 s old). It also needs `s10_battery=` on. Why not on a cable:
+  the charger's watchdog is not answered in the sleep, and charging stops after some minutes.
+- **A least time between two sleeps started by iOS, 15 minutes at first.** Each sleep wrote 168 to 273 MB in our tests. With
+  a timed wake every 177 s that would be up to some 5 GB an hour (a worst case: right after a wake there should be less to
+  write, not measured). The flash wears and the battery pays for it. Better later: skip the pass if little is dirty.
+
+### 2. What wakes it
+
+| Wake | Today | To do |
+|---|---|---|
+| Power key | works, seen within 50 ms | nothing |
+| Alarm | powerd's time is followed, by the counter; never seen to end a sleep | test: an alarm 3 minutes ahead |
+| Cable | no | see below; until then the power key |
+| Message, call, notification | no | Wi-Fi's host-wake line and the modem's mailbox: later, one at a time |
+
+- Cable: the MAX77705's interrupt line is GPA1 bit 6, active low. At boot `s10_ssp` read GPA1 as 0x10, that is **bit 6
+  already low**: by all appearances an interrupt nobody has cleared (our driver leaves the registers that clear on reading
+  alone). As it is, the line would wake the phone at once or never. First step: read the line awake with the cable in and
+  out. Reading the charger itself in the sleep is no way out: its bus is driven by a thread that sleeps.
+
+### 3. What still runs in the sleep
+
+- Our last core: 20 looks a second in WFI. Little; a longer tick makes the key slower, so it stays until measured.
+- The loader's core 0: awake every 158 us, all the time. It serves USB and watches the heartbeat. Off the cable it could
+  look far less often; that is a change of the loader, after the first measurement.
+- Powered, as nobody tells them: panel (black, not off), touch, GPU, Wi-Fi, Bluetooth, sensor hub, amplifiers. Panel off
+  and touch asleep come first, then the GPU. Each needs its own way back, so one per build.
+- The system sleep of Samsung's kernel (PSCI 0x400) is not part of this plan: most blocks lose their state.
+
+### 4. The black screen with a dead key (18 s on hw70: 5.0 + 12.9)
+
+1. The power key gives the sleep up. The wait of the flush (`sleep_flush_ends()`, every 10 ms) looks at the key; pressed,
+   it takes the way of a flush out of time: stopped, the sleep counts as a wake. Small, and the first to do. To check: the
+   keys' thread also posts that press, and iOS must not take the two as on and off again.
+2. Write before the programs are stopped: start the flush when the screen goes off, so that little is left. More bytes in
+   all, as the programs write on.
+3. Find where the 5.0 s go. They come before our flush, so step 1 does not shorten them.
+
+### 5. Measuring the drain
+
+The gauge counts the charge (`of 2869 mAh` when full). `s10_battery` logs a line with the mAh when the percent or the
+cable changes, not at each reading. So:
+
+1. **Baseline, possible on boot-hw70 as it is:** 40 to 80 %, screen off by the side key, wait 5 minutes, unplug, one hour,
+   plug in, log. The mAh of "on battery" minus those of the last line on battery. Take it over 1 % steps if the last line
+   is old.
+2. **Asleep:** the same hour, with one more log line of the gauge at "asked for" and at "over" (to write; without it the
+   readings can be off by a percent, some 29 mAh). With `syssleep=2`: `kern.hakios.sleep=3600`, unplug at once.
+3. Same radios, same place, same start of the charge, each twice. Note how many sleeps there were, how long, and the MB
+   written. Only then is there a number for what the sleep saves.
+
+### 6. Proposed for boot-hw71
+
+- **Boot with `syssleep=2`, with two small additions:** the power key gives up a flush (4.1), the gauge's line before and
+  after (5.2). Tests in this order: 60 s; the key during the flush; an alarm 3 minutes ahead during a sleep of 600 s; one
+  hour off the cable.
+- **`syssleep=3` is written in the same build but not given**, and goes on in boot-hw72 if those four pass. A sleep that iOS
+  starts itself, several times an hour, on a way that has worked once, is too early.
+
+Risks: a phone that does not wake (power key held to restart; the log may be lost; what was written before the sleep is
+committed); no message, call or notification while it sleeps; Wi-Fi may have to join again, a download or a call over the
+network breaks; music with the screen off should hold the sleep off through powerd, not tested; heat and wear from the
+writes if the least time between sleeps is wrong.
 
 ## Before that
 
@@ -87,8 +179,6 @@ another phone, with a GICv3 and Qualcomm's firmware; the S10 has a GIC-400 and S
 
 ## Not known
 
-- Whether `CPU_OFF` takes the power off a core here, and `CPU_ON` gives it back. Samsung's kernel writes the power manager's
-  registers first (`drivers/board/s10_sleep.h`), so ours does; the log's mask says which cores kept their power.
 - Whether Samsung's PSCI answers AFFINITY_INFO: not asked any more in the sleep, the power manager's status is read instead.
 - What the devices do when nobody looks at them for minutes. Nothing tells them: Wi-Fi's receive buffers fill and stay full
   until the wake; Bluetooth's chip is held by the UART's RTS; the sensor hub and the touch chip go on as they are; the GPU,
@@ -96,4 +186,4 @@ another phone, with a GICv3 and Qualcomm's firmware; the S10 has a GIC-400 and S
   after it, as the kernel's clock stands still meanwhile.
 - An alarm wakes the system by the counter, through powerd's wake settings, not by the PMIC's clock. A message or a call
   does not wake it: Wi-Fi's host-wake line is not looked at.
-- What it saves: to be measured, the battery's level over an hour with and without.
+- What it saves: see the plan's measurement.

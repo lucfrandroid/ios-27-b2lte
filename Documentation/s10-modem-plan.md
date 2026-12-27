@@ -190,7 +190,7 @@ none by the name "S5000". The path taken here is its "ss310" one, over shared me
 It can transmit in that time as in 2b, though nothing asks it to. Code: `drivers/board/s10_cp_ipc.h`, `s10_cp_rfs.h`; tested only
 against a modem played by `workbench/s10_cp_ipc_test.c`.
 
-## Step 2d: `s10_cp=5`, `6`, `7` (5 good on boot-hw76; 6 to be run again)
+## Step 2d: `s10_cp=5`, `6`, `7` (5 good on boot-hw76, 6 on boot-hw77)
 
 Each needs the owner's yes. `kern.hakios.cp=N`; 6 and 7 take the place of 3 and 4, once per start of the phone.
 
@@ -209,6 +209,22 @@ Good signs: 5, `their sum is good`. 6, `PWR_UP: it is on`. 7, `registration` and
 
 On boot-hw76, 5 read the settings and their sum was good. 6 got INIT_END through: the modem sent its first message, 17 bytes, whose copy made
 our kernel fault (unaligned access to its memory), since fixed.
+
+On boot-hw77, 6 went through, without a SIM: on (PWR_UP), 123 frames, none refused, off cleanly. What it said, by this phone's library:
+
+| Message | What it is | Wants an answer |
+| --- | --- | --- |
+| `01 01`, `01 07` | it is on; its power state | no |
+| `05 01` = `80 00`, `05 07` | no card; the kind of card | no |
+| `08 05`, `08 03`, `08 27` | registration (calls refused, data not registered: as expected without a card); the network it serves on; which slot has which mode | no |
+| `07 01`, `07 06` | signal for the bars, every 2 s; signal in dBm | no |
+| `27 01` | radio kind and band in use | no |
+| `0d 0f` | the USB modem's lines | no |
+| `13 05` | a factory notice; the library has no function for it that was found | not known to |
+| `26 01`, type 1 | it asks for the phone's own certificate (`DAK/sakeccert0.der` in EFS). Android confirms, then sends the file, or a dummy without one | **yes; not answered here, on purpose**: it names the phone. The modem went on without it |
+| `80 01` about `04 0e` | a refusal of a question on broadcast texts that we never asked | no |
+
+It wrote both halves of its settings once, after 5 s, and read none: see the open questions.
 
 ## What others have: custom ROMs, open projects
 
@@ -296,8 +312,8 @@ Each step's own test takes about a minute once the image is on. The hours are an
 | 1a. `s10_cp=7`, a SIM in | `kern.hakios.cp=7`, the log | `SIM lock, tries left last … 01 03 01 03`: 3 tries | registers, if there is no PIN | written |
 | 1b. `s10_cp=8`, the PIN | `kern.hakios.cp=8`, the app SIM PIN: type, unlock | `PIN: sent, once`, then `SIM state` other than `03 01`, then `registration … 02` | registers | written |
 | 2a. `s10_cp=9`, an address | `kern.hakios.cp_apn=` the APN, then `cp=9` | `the network gave an IPv4 address` | **attach, one connection** | written |
-| 2b. Packets to iOS | a page with Wi-Fi off | the page | what iOS sends | half a day to 2 days: below |
-| 2c. The modem stays on | ten minutes of use, sleep included | still a page | same | 1 to 3 days: the modem and the phone's sleep |
+| 2b. Packets to iOS | the same run, Wi-Fi off, a page | the page; `net: en1 … link … up`, `DHCP … an offer` | **what iOS sends**, for 5 minutes at most | written |
+| 2c. The modem stays on | `s10_cp=10` in place of 9, `kern.hakios.cp=0` to end it | still a page after 10 minutes | same | written, **without the phone's sleep**: refused with `syssleep=1` or `3` |
 | 3a. A text received | send one to the phone | it is shown in our own view | an acknowledgement | 1 to 2 days, if the operator delivers it this way |
 | 3b. A text sent | one to the owner's other phone | it arrives | **a text, one per order** | half a day after 3a |
 | 3c. In Messages | a conversation | both ways | the owner's texts | 1 to 2 weeks, uncertain |
@@ -310,9 +326,10 @@ wrong PIN leaves 2, and then nothing here tries again: the owner's way back to 3
 There is no code for PUK, a change of PIN or network locks. `kern.hakios.cp_sim` tells the app the state and the tries.
 
 **Data** (`drivers/board/s10_cp_data.h`). Asked once, when registered at home for data (state 2), never abroad (6): roaming can cost money.
-IPv4 only; an operator that gives IPv6 only answers without one, and that is seen in 2a. For 2b: packets go up on channel 10's ring; they come
-down through the packet engine, version 1, whose descriptors have to be read again in Samsung's kernel;
-`drivers/board/cell.c` sends through a Qualcomm part today and needs a second way out, then `hakios_cell_session()` with the address.
+IPv4 only; an operator that gives IPv6 only answers without one, and that is seen in 2a. Packets (`drivers/board/s10_cp_net.h`)
+go up as they are on channel 10's ring, and come down through the packet engine, version 1, as this phone's own kernel reads it.
+`drivers/board/cell.c` now takes a way out other than the Qualcomm one, and does not log the addresses on this phone. The first run with
+data is also the first with packets: there is no level that asks for an address only.
 
 **Texts.** A text acknowledged and not kept is lost, so nothing is acknowledged before something keeps it: a daemon with
 `/dev/hakios-cp`, which 3a starts with. A text's bytes never go to the log. From this phone's library: `04 07` answered once; `04 02` brings kind of
@@ -340,7 +357,7 @@ Changing the operator's settings, the bands, network locks, IMEI or NV is no par
 | SIM | Channel 235, group 05: the modem reports the SIM itself; PIN entry is needed if the SIM has one (Jesvi has none) | Message formats | 2 to 4 days |
 | Registration | Groups 01 and 08: radio on, network, signal | `01 07` execute, `02 02` on, `01` off; notices `08 05` | 3 to 5 days |
 | Data | Group 0d: attach profile `0d 14`, attach `0d 03`, define `0d 01`, activate `0d 04`; answer `0d 09`: address, DNS, MTU | The order, and connection number 2, number 1 being the attach. The sizes in this phone's library are the S20's (330, 142, 241 bytes after the first 7) | 1 to 2 weeks |
-| Interface | Packets to and from iOS | `drivers/board/cell.c` (`en1`, answers DHCP itself), IPv4 only; or Jesvi's tunnel plus `configd` keys, which carries IPv6 | 3 to 5 days |
+| Interface | Packets to and from iOS | `drivers/board/cell.c` (`en1`, answers DHCP itself), IPv4 only: written; or Jesvi's tunnel plus `configd` keys, which carries IPv6 | 3 to 5 days |
 | iOS' side | Bars, data switch, APN | Its hooks in SpringBoard, Settings and CommCenter (MIT); a file for the APN | 1 week |
 
 Those are a careful first count of the parts; the table above orders them for the quickest proof. No estimate is worth much before

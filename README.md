@@ -4,12 +4,12 @@ An open kernel, loader and drivers that start iOS 27.2 (24B119) on a Galaxy S10 
 Mali-G76). The kernel is Apple's open-source XNU with the [HakiOS](https://github.com/oosexgang/hakios-xnu-kernel) work
 on top, and the S10's own drivers added here.
 
-This is a research project, not a daily phone. It can crash, there is no mobile network, and installing it erases
+This is a research project, not a daily phone. It can crash, there is no mobile network yet, and installing it erases
 Android's data. No file of Apple's or Samsung's is in this repository: you need your own.
 
 ## What works
 
-State of 26 December 2026, image `boot-hw48`. "Works" means seen on a real S10.
+State of 27 December 2026, image `boot-hw72`. "Works" means seen on a real S10.
 
 | Part | State |
 | --- | --- |
@@ -22,12 +22,16 @@ State of 26 December 2026, image `boot-hw48`. "Works" means seen on a real S10.
 | Files, Safari, Photos, Maps, Settings | open and draw |
 | Interface drawn by the GPU | works, not smooth enough yet: see below |
 | Torch | partly |
-| Processor | 6 of 8 cores |
+| Processor | 7 of 8 cores for the system; the eighth serves the loader (storage, USB) |
 | Hardware video decoding (H.264) | works, seen in Safari |
 | Rear camera | 30 frames a second, photographs, 1x and 2x; wrong proportions up to `boot-hw48`, colours still off, made by the processor (no ISP) |
 | Front, wide and tele cameras | not there |
-| Metal games | partly: 4x smoothing of `rgba16Float` pictures is refused |
-| Mobile data, calls, SMS, GPS, NFC, fingerprint, rotation, SD card, real sleep | not there |
+| Metal games | partly: most test scenes at 58 frames a second, the heavy ones at 22 to 33 |
+| Rotation, accelerometer | works |
+| Sleep | works on command: all seven of the kernel's processors go off and come back, the screen lights again. Not yet by itself, battery gain not measured |
+| SD card | read only by choice: iOS reads the card and finds its exFAT volume, then lets it go again; not yet shown in Files |
+| Modem | starts and is switched off again: its firmware is accepted and its boot code runs. It has not read our first message yet, so no mobile data, calls or SMS |
+| GPS, NFC, fingerprint | not there |
 
 Measured on the phone: a scrolling list runs at 59 frames a second, Control Center at about 48, a screen full of Liquid
 Glass at about 30. The goal is 60 everywhere. Known fault: the screen can flash when much glass is shown.

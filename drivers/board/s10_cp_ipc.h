@@ -18,7 +18,8 @@
 
 #include "s10_cp_start.h"
 
-#define BOX_CLEAR       0x0Cu           /* INTCR0. LOS regs-mcu_ipc.h */
+#define BOX_CLEAR       0x0Cu           /* INTCR0. LOS regs-mcu_ipc.h, both */
+#define BOX_THEIRS      0x28u           /* INTSR1: what we raised and it has not cleared */
 #define CP_IPC_BYTES    0x500000u       /* the firmware's map, .IPC */
 #define CP_SPARE_BYTES  0x1600000u      /* and .ZMC */
 #define SBD_AT          0x800u          /* DESC_RGN_OFFSET */
@@ -148,41 +149,60 @@ cp_tell(uint32_t message)
 	cp_wr(CP_BOX, BOX_RAISE, 1);
 }
 
+/* where both sides are, in numbers that name nobody: the rings' heads and tails, the mailbox, the interrupts of both */
+static void
+cp_look(const char *when)
+{
+	cp_say("s10_cp: %s: magic %x access %x, commands up %x %x down %x %x, raw up %x %x down %x %x\n", when, cp_rd(CP_IPC, 0),
+	    cp_rd(CP_IPC, 4), cp_rd(CP_IPC, 8), cp_rd(CP_IPC, 12), cp_rd(CP_IPC, 16), cp_rd(CP_IPC, 20), cp_rd(CP_IPC, RAW_UP_HEAD),
+	    cp_rd(CP_IPC, RAW_UP_TAIL), cp_rd(CP_IPC, RAW_DOWN_HEAD), cp_rd(CP_IPC, RAW_DOWN_TAIL));
+	cp_say("s10_cp: %s: words %x %x %x %x, speeds %x %x %x, pending %x here, %x there\n", when, cp_rd(CP_BOX, BOX_WORD(0)),
+	    cp_rd(CP_BOX, BOX_WORD(1)), cp_rd(CP_BOX, BOX_WORD(2)), cp_rd(CP_BOX, BOX_WORD(3)), cp_rd(CP_BOX, BOX_WORD(5)),
+	    cp_rd(CP_BOX, BOX_WORD(6)), cp_rd(CP_BOX, BOX_WORD(7)), cp_rd(CP_BOX, BOX_PENDING), cp_rd(CP_BOX, BOX_THEIRS));
+}
+
 /*
- * One boot word, and the answer it must have. Before the rings above exist, channel 215 goes through the older raw rings:
- * offsets 40 and 44, 1 MB at 0x100000, to the modem; 48 and 52, 2 MB at 0x200000, from it (link_device_memory.h). No
+ * One boot word, and the answer it must have. Before the rings above exist, channel 215 goes through the older raw rings. No
  * interrupt goes with it: LOS link_device_shmem.c xmit_udl() raises none.
  */
 static bool
 cp_boot_word(struct cp_link *l, uint32_t word, uint32_t want, uint32_t ms)
 {
-	uint32_t in = cp_rd(CP_IPC, 40), answer[2];
+	uint32_t in = cp_rd(CP_IPC, RAW_UP_HEAD), answer[2];
+	bool taken = false;
 
-	if (in > 0x100000 - 8 || (in & 7) != 0) {
+	cp_look("before a boot word");
+	if (in > RAW_UP_BYTES - 8 || (in & 7) != 0) {
 		return false;
 	}
 	/* 0xFC: the boot channel's frames are filled up to 8 bytes (LINK_ATTR_BOOT_ALIGNED), and 8 it is */
-	cp_set_word(l->ipc + 0x100000 + in, 0xFC | CH_BOOT << 8 | 8 << 16);
-	cp_set_word(l->ipc + 0x100000 + in + 4, word);
+	cp_set_word(l->ipc + RAW_UP + in, 0xFC | CH_BOOT << 8 | 8 << 16);
+	cp_set_word(l->ipc + RAW_UP + in + 4, word);
 	__sync_synchronize();
-	cp_wr(CP_IPC, 40, (in + 8) % 0x100000);
+	in = (in + 8) % RAW_UP_BYTES;
+	cp_wr(CP_IPC, RAW_UP_HEAD, in);
 	for (uint32_t t = 0; t < ms && !cp_given_up(); t++, cp_wait_ms(1)) {
-		uint32_t head = cp_rd(CP_IPC, 48), tail = cp_rd(CP_IPC, 52);
+		uint32_t head = cp_rd(CP_IPC, RAW_DOWN_HEAD), tail = cp_rd(CP_IPC, RAW_DOWN_TAIL);
 
+		if (!taken && cp_rd(CP_IPC, RAW_UP_TAIL) == in) {
+			taken = true;
+			cp_say("s10_cp: boot word %x: look %u: the modem has read it\n", word, t);
+		}
 		if (head == tail) {
 			continue;
 		}
-		if (head >= 0x200000 || tail > 0x200000 - 8 || (tail & 7) != 0 || (head - tail) % 0x200000 < 8) {
-			cp_say("s10_cp: boot word %x: its ring makes no sense: %x %x\n", word, head, tail);
+		if (head >= RAW_DOWN_BYTES || tail > RAW_DOWN_BYTES - 8 || (tail & 7) != 0 || (head - tail) % RAW_DOWN_BYTES < 8) {
+			cp_look("a ring that makes no sense");
 			return false;
 		}
 		__sync_synchronize();
-		memcpy(answer, l->ipc + 0x200000 + tail, 8);
-		cp_wr(CP_IPC, 52, (tail + 8) % 0x200000);
-		cp_say("s10_cp: boot word %x: %u ms: frame %x, answer %x\n", word, t, answer[0], answer[1]);
+		memcpy(answer, l->ipc + RAW_DOWN + tail, 8);
+		cp_wr(CP_IPC, RAW_DOWN_TAIL, (tail + 8) % RAW_DOWN_BYTES);
+		cp_say("s10_cp: boot word %x: look %u: frame %x, answer %x\n", word, t, answer[0], answer[1]);
 		return (answer[0] & 0xFFFFFFFB) == (0xF8 | CH_BOOT << 8 | 8 << 16) && answer[1] == want;
 	}
-	cp_say("s10_cp: boot word %x: no answer\n", word);
+	cp_say("s10_cp: boot word %x: no answer, %s\n", word, taken ? "but the modem has read it" : "and the modem has NOT read it");
+	cp_look("after it");
 	return false;
 }
 
@@ -190,7 +210,7 @@ cp_boot_word(struct cp_link *l, uint32_t word, uint32_t want, uint32_t ms)
 static bool
 cp_boot_words(struct cp_link *l)
 {
-	return cp_boot_word(l, 0x900D, 0xA00D, 3000) && cp_boot_word(l, 0x9F00, 0xAF00, 3000);
+	return cp_boot_word(l, 0x900D, 0xA00D, 8000) && cp_boot_word(l, 0x9F00, 0xAF00, 8000);
 }
 
 static inline unsigned
@@ -333,7 +353,7 @@ cp_talk(struct cp_link *l, struct cp_files *files, uint32_t ms, bool go, enum cp
 				if (*state == TALK_RINGS) {             /* shmem_reset_ipc_link() */
 					cp_set_word(l->ipc + 4, 0);
 					cp_set_word(l->ipc, 0);
-					for (uint32_t at = 8; at < 56; at += 4) {
+					for (uint32_t at = 8; at < RINGS_END; at += 4) {
 						cp_set_word(l->ipc + at, 0);
 					}
 					cp_set_word(l->ipc, IPC_MAGIC);

@@ -2,7 +2,8 @@
 
 Steps 1 and 2a (`s10_cp=1`, read only; `s10_cp=2`, the firmware copied into the modem's memory) have run on the phone (boot-hw61,
 boot-hw63). Step 2b (`s10_cp=3`, the first start) has run once, on boot-hw64: **the modem's
-boot code runs, and the modem switches off again**. Step 2c (`s10_cp=4`, past its boot code) is written and has **not** run.
+boot code runs, and the modem switches off again**. Step 2c (`s10_cp=4`, past its boot code) ran on
+boot-hw69 with a mistake of ours, corrected since: the corrected one has **not** run.
 
 Sources: **LOS** LineageOS android_kernel_samsung_exynos9820, `drivers/misc/modem_v1`, `mcu_ipc`, `cal-if` (GPL-2.0: facts
 only, no code); **DT** the phone's own device tree; **LOG** the phone's own kernel log under Samsung's kernel; **S20** Jesvi's
@@ -125,11 +126,24 @@ ranges in the firmware's map are apart from ours: 0xF0000000 to 0xFD900000 with 
 Not settled by the source:
 - The phone's revision: Samsung reads GPIOs; here it is what S-Boot told Android on this phone (26).
 
-## Step 2c: `s10_cp=4`, past its boot code (written, not run)
+## Step 2c: `s10_cp=4`, past its boot code (run once on boot-hw69, corrected since)
+
+**First run: no answer to 0x900D, by our own mistake.** The word was put in the wrong place. The older rings have two layouts in
+Samsung's source; the one used here needs `CONFIG_MODEM_IF_LEGACY_QOS`, which this phone's kernels do not have:
+
+| | Wrong (hw69) | Right |
+| --- | --- | --- |
+| to the modem: head, tail, buffer | 40, 44, 0x100000 | **24, 28, 0x3000** (0x1FD000 bytes) |
+| from it: head, tail, buffer | 48, 52, 0x200000 | **32, 36, 0x200000** |
+
+Proved three ways: the configuration inside the Android kernel this phone ran (backup of 3 November), the code of that same kernel,
+which has all of these numbers, and LOS `link_device_memory.h`. The modem never had a word to answer. That it now answers is
+**not** proved until it runs. The log now has both sides' heads and tails, the mailbox and the interrupts around each word, and says
+whether the modem has read it.
 
 Read in this phone's own `cbd` (from its VENDOR, build of 2021-12-31): facts only, nothing copied. It knows several modems and
-none by the name "S5000". The path taken here is its "ss310" one: the one that asks EL3 for the check, which this phone's
-kernel requires; the "s5100" one never asks. The init file that names the choice was not copied, so this is **assumed**.
+none by the name "S5000". The path taken here is its "ss310" one, over shared memory: this phone's `init.baseband.rc` starts
+`cbd -d -tss310 -bm -mm` (m: shared memory, for the start and after it).
 
 | What was open | In `cbd` |
 | --- | --- |
@@ -140,10 +154,10 @@ kernel requires; the "s5100" one never asks. The init file that names the choice
 
 `sysctl kern.hakios.cp=4`, in place of 3 and like it once per start of the phone, does step 2b to its 7th line, then:
 
-1. The two words, 3 s at most for each answer. They go in the raw rings (LOS `xmit_udl()`), each in a frame of 8 bytes.
+1. The two words, 8 s at most for each answer. They go in the raw rings (LOS `xmit_udl()`), each in a frame of 8 bytes.
 2. On INIT_START: the packet engine's table in the spare memory, the rings, then PIF_INIT_DONE.
 3. On PHONE_START: the older rings reset. **INIT_END is not said**: after it the S20's modem turned its radio on by itself.
-4. Meanwhile, for 5 s: files answered from memory, messages counted by group, index, type and length. Then off, as in 2b.
+4. Meanwhile, for 10 s: files answered from memory, messages counted by group, index, type and length. Then off, as in 2b.
 
 It can transmit in that time as in 2b, though nothing asks it to. Code: `drivers/board/s10_cp_ipc.h`, `s10_cp_rfs.h`; tested only
 against a modem played by `workbench/s10_cp_ipc_test.c`.
@@ -156,9 +170,8 @@ owner's yes; a review.
 **Custom ROMs** (LineageOS, TWRP) have the kernel's side in source, which is what step 2b follows. The rest, the boot words and all
 the messages, is in two closed programs of Samsung's that they copy from the stock firmware: `cbd` and `libsec-ril.so`.
 
-They were copied, read only, from the phone's own VENDOR partition, to read facts from: `/vendor/bin/cbd` and
-`/vendor/lib64/libsec-ril.so`. That partition holds no personal data. Never committed. Still wanted: the files of
-`/vendor/etc/init/` that name `cbd`, for the options it is started with.
+They were copied, read only, from the phone's own VENDOR partition, to read facts from: `/vendor/bin/cbd`,
+`/vendor/lib64/libsec-ril.so` and `/vendor/etc/init/init.baseband.rc`. That partition holds no personal data. Never committed.
 
 | Project | Licence | Fits this phone? |
 | --- | --- | --- |

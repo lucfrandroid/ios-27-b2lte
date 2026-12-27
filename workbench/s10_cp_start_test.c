@@ -38,7 +38,7 @@ cp_wr(enum cp_block b, uint32_t offset, uint32_t value)
 	assert(b != CP_BOX || offset == 0x1C || (offset >= 0x80 && offset < 0x180));
 	assert(b != CP_BOX || offset != 0x80 || value == 0);
 	assert(b != CP_CFG || (offset == 0 && value == 1 && ctrl_s == 0x12348008 && play.answer == 0));
-	assert(b != CP_IPC || (offset < 56 && offset != 4));
+	assert(b != CP_IPC || (offset < 40 && offset != 4));
 	if (b == CP_BOX && offset == 0x1C) {
 		raised |= value;
 		return;

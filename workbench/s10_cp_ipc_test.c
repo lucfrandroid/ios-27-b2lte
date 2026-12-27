@@ -84,14 +84,14 @@ cp_rd(enum cp_block b, uint32_t offset)
 		return word(offset);
 	}
 	assert(b == CP_BOX);
-	return offset == 0x14 ? pending : box[(offset - 0x80) / 4];
+	return offset == 0x28 ? 0 : offset == 0x14 ? pending : box[(offset - 0x80) / 4];
 }
 
 static void
 cp_wr(enum cp_block b, uint32_t offset, uint32_t value)
 {
 	if (b == CP_IPC) {
-		assert(offset == 40 || offset == 52);
+		assert(offset == 24 || offset == 36);
 		memcpy(ipc + offset, &value, 4);
 		return;
 	}
@@ -142,14 +142,15 @@ cp_wait_ms(uint32_t ms)
 	(void)ms;
 	now++;
 	if (booting) {
-		uint32_t tail = word(44), head = word(48), frame[2] = { 0x0008D7FC };
+		/* the places the phone's Android kernel uses, as numbers: a wrong one in the driver must not be right here too */
+		uint32_t tail = word(28), head = word(32), frame[2] = { 0x0008D7FC };
 
-		if (tail != word(40) && !deaf) {
-			assert(word(0x100000 + tail) == 0x0008D7FC);
-			frame[1] = word(0x100000 + tail + 4) + 0x1000 + wrong;
+		if (tail != word(24) && !deaf) {
+			assert(word(0x3000 + tail) == 0x0008D7FC);
+			frame[1] = word(0x3000 + tail + 4) + 0x1000 + wrong;
 			memcpy(ipc + 0x200000 + head, frame, 8);
-			*half(44) = (uint16_t)(tail + 8);
-			*half(48) = (uint16_t)(head + 8);
+			*half(28) = (uint16_t)(tail + 8);
+			*half(32) = (uint16_t)(head + 8);
 		}
 		return;
 	}
@@ -258,13 +259,13 @@ main(void)
 		settings[i] = (uint8_t)(i * 7 + i / 256);
 	}
 	booting = true;
-	assert(cp_boot_words(&l) && word(40) == 16 && word(44) == 16 && word(48) == 16 && word(52) == 16);
-	assert(strstr(lines, "answer a00d") != NULL && strstr(lines, "answer af00") != NULL);
+	assert(cp_boot_words(&l) && word(24) == 16 && word(28) == 16 && word(32) == 16 && word(36) == 16);
+	assert(strstr(lines, "answer a00d") != NULL && strstr(lines, "answer af00") != NULL && strstr(lines, "NOT read") == NULL);
 	wrong = 1;
-	assert(!cp_boot_words(&l) && word(40) == 24);
+	assert(!cp_boot_words(&l) && word(24) == 24);
 	deaf = true;
-	assert(!cp_boot_words(&l) && now > 3000);
-	*half(48) = 3;                  /* its index makes no sense */
+	assert(!cp_boot_words(&l) && now > 3000 && strstr(lines, "no answer, and the modem has NOT read it") != NULL);
+	*half(32) = 3;                  /* its index makes no sense */
 	assert(!cp_boot_words(&l));
 	memset(ipc, 0, 0x300000);
 	booting = false;

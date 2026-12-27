@@ -28,6 +28,20 @@
 #define CP_CONTINUE     8u              /* LOS link_device_shmem.c, MODE_CP_CHECK_CONTINUE */
 #define CP_NOT_FINISHED 0x100u          /* the same, CP_CHECK_SIGN_NOT_FINISH */
 #define IPC_BOOT_MAGIC  0x424F4F54u     /* LOS link_device_memory.h, MEM_BOOT_MAGIC */
+/*
+ * The older rings: heads and tails, those of the commands (8 to 20) then the raw ones. LOS struct shmem_4mb_phys_map WITHOUT
+ * CONFIG_MODEM_IF_LEGACY_QOS, which this phone's kernels do not have: the configuration in the Android kernel that was on it
+ * says so, and its code has these very numbers.
+ */
+#define RAW_UP_HEAD     24u
+#define RAW_UP_TAIL     28u
+#define RAW_DOWN_HEAD   32u
+#define RAW_DOWN_TAIL   36u
+#define RINGS_END       40u
+#define RAW_UP          0x3000u
+#define RAW_UP_BYTES    0x1FD000u
+#define RAW_DOWN        0x200000u
+#define RAW_DOWN_BYTES  0x200000u
 
 enum cp_end { CP_REFUSED, CP_SILENT, CP_BOOTED, CP_MESSAGE, CP_CRASHED, CP_GIVEN_UP };
 
@@ -106,7 +120,7 @@ cp_listen(struct cp_start *s, bool message, uint32_t ms)
 
 	for (uint32_t t = 0; t < ms && !cp_given_up(); t += 10, cp_wait_ms(10)) {
 		/* the state, what it raised, and how far it wrote in its two boot rings (link_device_memory.h's layout) */
-		uint32_t now[4] = { cp_rd(CP_BOX, BOX_WORD(3)), cp_rd(CP_BOX, BOX_PENDING) >> 16, cp_rd(CP_IPC, 16), cp_rd(CP_IPC, 48) };
+		uint32_t now[4] = { cp_rd(CP_BOX, BOX_WORD(3)), cp_rd(CP_BOX, BOX_PENDING) >> 16, cp_rd(CP_IPC, 16), cp_rd(CP_IPC, RAW_DOWN_HEAD) };
 
 		s->message = cp_rd(CP_BOX, BOX_WORD(1));
 		if (memcmp(now, seen, sizeof(now)) != 0) {
@@ -173,7 +187,7 @@ cp_start(struct cp_start *s)
 	if ((s->message & 0x80) == 0) {
 		/* link_device_shmem.c shmem_start_download(): the rings empty, the word BOOT */
 		CP_STEP("7, BOOT in the shared memory, then its first message, 5 s at most\n");
-		for (uint32_t at = 8; at < 56; at += 4) {
+		for (uint32_t at = 8; at < RINGS_END; at += 4) {
 			cp_wr(CP_IPC, at, 0);
 		}
 		cp_wr(CP_IPC, 0, IPC_BOOT_MAGIC);

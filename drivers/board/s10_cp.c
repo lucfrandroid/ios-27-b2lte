@@ -16,7 +16,7 @@
  *                after 15 s
  *   4            also, on kern.hakios.cp=4, in place of 3 and once too: past its boot code, by the two boot words that Samsung's
  *                own starter says, then the handshake up to the message before INIT_END, which is never said here; its
- *                requests for files answered from memory (s10_cp_ipc.h); off after 13 s at most, by the watchdog after 25 s
+ *                requests for files answered from memory (s10_cp_ipc.h); off after half a minute at most, by the watchdog after 45 s
  *
  * Without 3 no register is written, no secure call made and the modem not started. No partition is written; EFS, SEC_EFS and
  * CPEFS are not opened. Nothing that names the phone or its owner (IMEI, IMSI, ICCID) is in what is read here.
@@ -438,7 +438,8 @@ talk(struct cp_link *l, struct cp_files *files)
 		return;
 	}
 	/* INIT_END (true) is for when its settings are there: the owner's yes, and the review, come first */
-	alive = cp_talk(l, files, 5000, false, &state);
+	alive = cp_talk(l, files, 10000, false, &state);
+	cp_look("after the talk");
 	hakios_say("s10_cp: talk: the end: %s%s; %u frames, %u refused; settings read %u, written %u, failed %u\n", how_far[state],
 	    alive ? "" : ", it says that it CRASHED", l->frames, l->refused, files->reads, files->writes, files->failed);
 }
@@ -464,7 +465,7 @@ start_modem(const struct cp_toc_entry *entry, unsigned n, bool words)
 	}
 	s.boot_size = cp_toc_find(entry, n, "BOOT")->size;
 	s.main_size = cp_toc_find(entry, n, "MAIN")->size;
-	clock_interval_to_deadline(words ? 25 : 15, NSEC_PER_SEC, &deadline);
+	clock_interval_to_deadline(words ? 45 : 15, NSEC_PER_SEC, &deadline);
 	thread_call_enter_delayed(watchdog, deadline);
 	end = cp_start(&s);
 	hakios_say("s10_cp: start: the end: %s\n", cp_end_name(end));
@@ -561,7 +562,7 @@ hakios_s10_cp_init(void)
 	 * mailbox, whether its memory is free, the RADIO partition's table and CRCs; 2 also, on kern.hakios.cp=2, MAIN and VSS copied
 	 * from RADIO into the modem's memory and read back, the modem not started; 3 also, on kern.hakios.cp=3, once per start of the
 	 * phone, the modem STARTED, listened to for 7 s at most and switched off: it could transmit in that time; 4 also, on
-	 * kern.hakios.cp=4, in place of 3: past its boot code, up to INIT_END, which is not said, 13 s at most
+	 * kern.hakios.cp=4, in place of 3: past its boot code, up to INIT_END, which is not said, half a minute at most
 	 */
 	if (!PE_parse_boot_argn("s10_cp", &on, sizeof(on)) || on == 0 || b == NULL || b->name == NULL || strcmp(b->name, "beyond1lte") != 0) {
 		return;

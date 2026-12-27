@@ -237,4 +237,14 @@ lifs_format(char *out, size_t size, const char *format, va_list arguments, uint6
 #undef LIFS_PUT
 }
 
+/*
+ * The one mount that may be written: fskitd's own file system in memory (FPnfsMemFS), where it makes a folder for each
+ * volume before it mounts the volume there. No disk is behind it. A volume is mounted below it, never at this path.
+ */
+static inline bool
+lifs_is_fskitd_root(const char *mounted_on)
+{
+	return __builtin_strcmp(mounted_on, "/private/var/mobile/Library/LiveFiles") == 0;
+}
+
 #endif /* LIFS_CORE_H */

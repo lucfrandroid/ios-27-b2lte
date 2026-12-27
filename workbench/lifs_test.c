@@ -108,6 +108,11 @@ main(int argc, char **argv)
 	    said(image, "%s: open (a name) -5 abc%%", (const char *)image + LIFS_CSTRING)) == 0);
 	CHECK(strcmp(said(image, "%.*s %u %p", 3, "abc", 7u, (void *)image), "(a name) 7 *") == 0);
 	CHECK(strlen(said(image, "%0100d%s%s%s%s%s%s%s%s", 1, "", "", "", "", "", "", "", "")) == 63);
+
+	/* written: fskitd's file system in memory, and no volume mounted below it */
+	CHECK(lifs_is_fskitd_root("/private/var/mobile/Library/LiveFiles"));
+	CHECK(!lifs_is_fskitd_root("/private/var/mobile/Library/LiveFiles/com.apple.filesystems.userfsd/0"));
+	CHECK(!lifs_is_fskitd_root("/private/var/mobile/Library/LiveFile") && !lifs_is_fskitd_root(""));
 	printf("lifs_test: ok\n");
 	return 0;
 }

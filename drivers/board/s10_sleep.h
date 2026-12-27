@@ -73,4 +73,17 @@ s10_core_powered(int n)
 	return (s10_sleep_rd(S10_CORE_STATUS(n)) & 1) != 0;
 }
 
+/*
+ * syssleep=3: whether iOS may sleep by itself now. Only off the cable (CABLE 0; -1, not known, counts as one): nobody
+ * answers the charger's watchdog in the sleep. And not sooner than this after the last one began, or was given up, as each
+ * writes some 200 MB. NOW and LAST in seconds of a counter that goes on in the sleep; LAST 0: none yet.
+ */
+#define S10_SLEEP_APART_S       900
+
+static inline bool
+s10_sleep_may(int cable, int64_t now, int64_t last)
+{
+	return cable == 0 && (last == 0 || now - last >= S10_SLEEP_APART_S);
+}
+
 #endif /* HAKIOS_S10_SLEEP_H */

@@ -1,7 +1,7 @@
 diff --git a/iokit/Kernel/IOPMrootDomain.cpp b/iokit/Kernel/IOPMrootDomain.cpp
 --- a/iokit/Kernel/IOPMrootDomain.cpp
 +++ b/iokit/Kernel/IOPMrootDomain.cpp
-@@ -564,7 +564,19 @@ static uint32_t         gDarkWakeFlags = kDarkWakeFlagPromotionEarly;
+@@ -564,7 +564,20 @@ static uint32_t         gDarkWakeFlags = kDarkWakeFlagPromotionEarly;
  #endif /* !defined(XNU_TARGET_OS_OSX) */
  
  static uint32_t         gNoIdleFlag = 0;
@@ -13,16 +13,17 @@ diff --git a/iokit/Kernel/IOPMrootDomain.cpp b/iokit/Kernel/IOPMrootDomain.cpp
 + * do on waking. Without syssleep=1 powerd's requests for system sleep, which come within seconds
 + * of the screen locking, are refused: the system stays awake with its display off, and the side
 + * button or a tap wakes the screen; with syssleep=2 as well, but for the sleeps a board's driver
-+ * asks for (hakios_sleep_asked). Nor does it sleep while the scheduler does not know of every
++ * asks for (hakios_sleep_asked); with syssleep=3 those, and powerd's while the board allows it
++ * (hakios_sleep_allowed). Nor does it sleep while the scheduler does not know of every
 + * processor (hakios_cpus_ready).
 + */
 +static uint32_t         gSleepDisabledFlag = 1;
 +/* iokit/Kernel/GenericARMPE.cpp: the scheduler has been told every processor is up, which sleep needs (IOCPUSleepKernel()) */
-+extern "C" bool         hakios_cpus_ready, hakios_sleep_asked;
++extern "C" bool         hakios_cpus_ready, hakios_sleep_asked, hakios_sleep_allowed;
  static uint32_t         gSwdPanic = 1;
  static uint32_t         gSwdSleepTimeout = 0;
  static uint32_t         gSwdWakeTimeout = 0;
-@@ -1762,6 +1774,13 @@ IOPMrootDomain::start( IOService * nub )
+@@ -1762,6 +1775,13 @@ IOPMrootDomain::start( IOService * nub )
  #endif /* DEVELOPMENT || DEBUG */
  
  	PE_parse_boot_argn("noidle", &gNoIdleFlag, sizeof(gNoIdleFlag));
@@ -36,15 +37,29 @@ diff --git a/iokit/Kernel/IOPMrootDomain.cpp b/iokit/Kernel/IOPMrootDomain.cpp
  	PE_parse_boot_argn("swd_sleeptimeout", &gSwdSleepTimeout, sizeof(gSwdSleepTimeout));
  	PE_parse_boot_argn("swd_waketimeout", &gSwdWakeTimeout, sizeof(gSwdWakeTimeout));
  	PE_parse_boot_argn("swd_timeout", &gSwdSleepWakeTimeout, sizeof(gSwdSleepWakeTimeout));
-@@ -7809,7 +7828,7 @@ IOPMrootDomain::checkSystemSleepAllowed( IOOptionBits options,
+@@ -7809,7 +7829,7 @@ IOPMrootDomain::checkSystemSleepAllowed( IOOptionBits options,
  	// Conditions that prevent idle and demand system sleep.
  
  	do {
 -		if (gSleepDisabledFlag) {
-+		if ((gSleepDisabledFlag && !hakios_sleep_asked) || !hakios_cpus_ready) {
++		if ((gSleepDisabledFlag && !hakios_sleep_asked && !hakios_sleep_allowed) || !hakios_cpus_ready) {
  			err = kPMConfigPreventSystemSleep;
  			break;
  		}
+@@ -8819,6 +8839,13 @@ IOPMrootDomain::handlePowerNotification( UInt32 msg )
+ 
+ 	ASSERT_GATED();
+ 
++	/* hakios: hakios_sleep_allowed has changed, in full wake (its idle timer) or in dark wake */
++	if (msg == 0) {
++		evaluatePolicy( kStimulusAllowSystemSleepChanged );
++		evaluatePolicy( kStimulusDarkWakeEvaluate );
++		return;
++	}
++
+ 	/*
+ 	 * Local (IOPMrootDomain only) eval clamshell command
+ 	 */
 diff --git a/iokit/Kernel/IOPlatformExpert.cpp b/iokit/Kernel/IOPlatformExpert.cpp
 --- a/iokit/Kernel/IOPlatformExpert.cpp
 +++ b/iokit/Kernel/IOPlatformExpert.cpp

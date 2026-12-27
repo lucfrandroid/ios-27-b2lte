@@ -2,8 +2,9 @@
  * The Galaxy S10's (beyond1lte) part of the system's sleep (arch/arm64/kernel/psci_smp.c): what Samsung's kernel tells the
  * power manager as a core goes and comes back (s10_sleep.h), whether a core is powered, and the power button.
  *
- * Boot-args: syssleep=1, the system sleeps when powerd asks; syssleep=2, only when asked here. Without it nothing is
- * mapped, read or written.
+ * Boot-args: syssleep=1, the system sleeps when powerd asks; syssleep=2, only when asked here; syssleep=3, here and when
+ * powerd asks, but then only off the cable and 15 minutes after the last sleep (s10_sleep_may(); needs s10_battery=).
+ * Without it nothing is mapped, read or written.
  *
  *   sysctl kern.hakios.sleep=N   (root, and the USB console) the system sleeps in a second, and wakes after N seconds
  *                                (1 to 3600) or at the power button. Reads: the sleeps since the system booted.
@@ -29,6 +30,9 @@ static void s10_sleep_wr(uint32_t address, uint32_t value);
 SYSCTL_DECL(_kern_hakios);                      /* battery.c */
 extern bool hakios_sec_keys_power_down(void);   /* sec_keys.c */
 extern bool hakios_sleep_asked;                 /* iokit/Kernel/GenericARMPE.cpp, for the root domain */
+extern bool hakios_sleep_allowed;               /* ... powerd's requests are taken, with syssleep=3; false after each sleep */
+extern long hakios_sleep_began, hakios_seconds(void);   /* ... the last sleep, by its clock, which goes on in the sleep */
+extern void hakios_sleep_reconsider(void);      /* ... the root domain looks again at what kept it awake */
 extern bool (*hakios_sleep_key)(void);          /* ufs.c: the power button, while it writes the volume before a sleep */
 extern int hakios_system_sleep(void);           /* ... which it asks for the sleep; 0 or an IOReturn */
 
@@ -84,6 +88,32 @@ core_powered(uint32_t psci_id)
 static const struct psci_sleep_board s10_sleep_board = {
 	.core_off = core_off, .core_on = core_on, .core_powered = core_powered, .power_key = hakios_sec_keys_power_down,
 };
+
+static uint32_t sleep_level;            /* syssleep= */
+
+/* The battery's thread, every 15 s: a cable is in (1), is not (0), or it cannot say (-1). */
+void hakios_s10_sleep_look(int cable);
+void
+hakios_s10_sleep_look(int cable)
+{
+	static int said = -1;
+	bool may;
+
+	if (sleep_level != 3) {
+		return;
+	}
+	may = s10_sleep_may(cable, hakios_seconds(), hakios_sleep_began);
+	if (may != said) {
+		said = may;
+		hakios_say("s10_sleep: iOS %s\n", may ? "may sleep by itself" : cable == 0 ? "stays awake: the last sleep is too recent" :
+		    cable > 0 ? "stays awake: a cable is in" : "stays awake: the charger does not answer");
+	}
+	if (may && !hakios_sleep_allowed) {
+		hakios_sleep_allowed = true;
+		hakios_sleep_reconsider();      /* (a request refused before is not made again by itself) */
+	}
+	hakios_sleep_allowed = may;
+}
 
 static bool sleep_busy;
 
@@ -146,7 +176,7 @@ hakios_s10_sleep_init(void)
 	const struct hakios_board *b = hakios_board();
 	uint32_t on = 0, powered = 0;
 
-	if (!PE_parse_boot_argn("syssleep", &on, sizeof(on)) || on == 0 || b == NULL || b->name == NULL ||
+	if (!PE_parse_boot_argn("syssleep", &on, sizeof(on)) || on == 0 || on > 3 || b == NULL || b->name == NULL ||
 	    strcmp(b->name, "beyond1lte") != 0) {
 		return;
 	}
@@ -157,6 +187,8 @@ hakios_s10_sleep_init(void)
 	}
 	psci_sleep_board = &s10_sleep_board;
 	hakios_sleep_key = hakios_sec_keys_power_down;
+	sleep_level = on;
 	hakios_say("s10_sleep: syssleep=%u: %s; cores powered 0x%02x, requests 0x%08x\n", on,
-	    on == 2 ? "only sysctl kern.hakios.sleep=N" : "when powerd asks", powered, s10_sleep_rd(S10_GRP2_ENABLE));
+	    on == 2 ? "only sysctl kern.hakios.sleep=N" : on == 3 ? "when powerd asks, off the cable, 15 minutes apart" :
+	    "when powerd asks", powered, s10_sleep_rd(S10_GRP2_ENABLE));
 }

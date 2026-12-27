@@ -89,7 +89,21 @@
 
 ## Plan: the sleep in daily use
 
-Nothing in this section is written yet. `syssleep` stays off by default.
+`syssleep` stays off by default. **Written after boot-hw72, compiled, not run on the phone:** the power key during the volume's
+write (4.1), the gauge's lines (5.2) and `syssleep=3` (1). The rest of this section is not written.
+
+What to look at with `syssleep=3`:
+
+- The log says each change: "iOS may sleep by itself", "stays awake: a cable is in", "... the last sleep is too recent",
+  "... the charger does not answer". It is looked at every 15 s, so a cable put in just before a sleep can be missed.
+- Once allowed, the root domain looks again: its idle timer starts if powerd has nothing that holds the phone awake.
+  **Not known: whether iOS holds it awake while the screen is on and nobody touches it.** First test, then: screen on, off
+  the cable, untouched for five minutes.
+- Not known: whether powerd asks again for a sleep it was refused, when it does not leave it to the idle timer. If not,
+  the phone stays awake until the screen goes off the next time.
+- A sleep ended by a maintenance wake after some 3 minutes leaves the phone awake, screen off, until the 15 are over. If the
+  log shows that often, the maintenance wake should be put off instead, once it is known that no alarm comes that way.
+- A sleep given up by the power key counts for the 15 minutes too: it has written as well.
 
 ### 1. iOS sleeps by itself, screen off
 
@@ -97,7 +111,7 @@ Nothing in this section is written yet. `syssleep` stays off by default.
   they come within seconds of the screen going off.
 - The screen goes off by the side key only: `inject_backlight.c` puts the idle timer off by a day. That stays until the
   sleep can be trusted.
-- New level `syssleep=3`: as 1, but refused with a cable in, or when the charger cannot be read. In
+- `syssleep=3`: as 1, but refused with a cable in, or when the charger cannot be read. In
   `checkSystemSleepAllowed()`, next to the two conditions there, from the last reading of `s10_battery.c` (every 15 s, so
   it can be 15 s old). It also needs `s10_battery=` on. Why not on a cable:
   the charger's watchdog is not answered in the sleep, and charging stops after some minutes.
@@ -145,17 +159,17 @@ cable changes, not at each reading. So:
 1. **Baseline, possible on boot-hw70 as it is:** 40 to 80 %, screen off by the side key, wait 5 minutes, unplug, one hour,
    plug in, log. The mAh of "on battery" minus those of the last line on battery. Take it over 1 % steps if the last line
    is old.
-2. **Asleep:** the same hour, with one more log line of the gauge at "asked for" and at "over" (to write; without it the
-   readings can be off by a percent, some 29 mAh). With `syssleep=2`: `kern.hakios.sleep=3600`, unplug at once.
+2. **Asleep:** the same hour. The log has the gauge just before the volume is written and once the processors are back:
+   "sleep: battery before: N of M mAh", "battery after". With `syssleep=2`: `kern.hakios.sleep=3600`, unplug at once.
 3. Same radios, same place, same start of the charge, each twice. Note how many sleeps there were, how long, and the MB
    written. Only then is there a number for what the sleep saves.
 
-### 6. Proposed for boot-hw71
+### 6. Proposed for the image after boot-hw72
 
 - **Boot with `syssleep=2`, with two small additions:** the power key gives up a flush (4.1), the gauge's line before and
   after (5.2). Tests in this order: 60 s; the key during the flush; an alarm 3 minutes ahead during a sleep of 600 s; one
   hour off the cable.
-- **`syssleep=3` is written in the same build but not given**, and goes on in boot-hw72 if those four pass. A sleep that iOS
+- **`syssleep=3` is written in the same build but not given**, and goes on in the one after it if those four pass. A sleep that iOS
   starts itself, several times an hour, on a way that has worked once, is too early.
 
 Risks: a phone that does not wake (power key held to restart; the log may be lost; what was written before the sleep is

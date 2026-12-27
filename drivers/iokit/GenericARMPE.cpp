@@ -42,6 +42,11 @@ bool hakios_cpus_ready;
 /* a sleep a board's driver asks for, with syssleep=2 (drivers/board/s10_sleep.c) */
 bool hakios_sleep_asked;
 int hakios_system_sleep(void);
+/* powerd's requests are taken, with syssleep=3: s10_sleep.c says when, and each sleep takes it back */
+bool hakios_sleep_allowed;
+long hakios_sleep_began;                        /* the last sleep, given up or not, in hakios_seconds(); 0: none */
+long hakios_seconds(void);
+void hakios_sleep_reconsider(void);
 void hakios_s10_battery_sleep(const char * when);       /* drivers/board/s10_battery.c: says nothing without s10_battery= */
 bool hakios_sleep_flush(void);                 /* drivers/board/ufs.c */
 void psci_sleep_say(const char * what);
@@ -575,6 +580,8 @@ sleepInterest(void *, void *, UInt32 type, IOService *, void *, vm_size_t)
 void
 GenericARMPE::sleepKernel(void)
 {
+	hakios_sleep_began = hwSeconds();
+	hakios_sleep_allowed = false;
 	hakios_s10_battery_sleep("before");
 	psci_sleep_say("the programs are stopped: the data volume is written");
 	IOService::getPMRootDomain()->reset_watchdog_timer(90);         /* (its 35 s are less than the flush may take: 45) */
@@ -626,6 +633,24 @@ hakios_system_sleep(void)
 	IOPMrootDomain * root = IOService::getPMRootDomain();
 
 	return root != NULL ? root->sleepSystem() : kIOReturnNotReady;
+}
+
+/* The hardware's clock, which goes on in the sleep. */
+long
+hakios_seconds(void)
+{
+	return hwSeconds();
+}
+
+/* The rule that kept the system awake has changed: the root domain looks again (kernel/patches/0003-iokit.patch). */
+void
+hakios_sleep_reconsider(void)
+{
+	IOPMrootDomain * root = IOService::getPMRootDomain();
+
+	if (root != NULL) {
+		(void) root->receivePowerNotification(0);
+	}
 }
 
 /* At the system's sleep, on the boot processor alone: the earliest wake asked for, as mach_absolute_time(). */

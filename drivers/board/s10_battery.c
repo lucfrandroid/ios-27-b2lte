@@ -264,6 +264,8 @@ redwood_max77705_usb_reopen(void)
 	hakios_say("usb: the port's switch was %#x (9: joined, 0: open, -1: no answer), now %#x; BC_STATUS %#x\n", was, now, bc);
 }
 
+extern void hakios_s10_sleep_look(int cable);  /* s10_sleep.c */
+
 static void
 s10_battery_thread(__unused void *arg, __unused wait_result_t result)
 {
@@ -280,6 +282,7 @@ s10_battery_thread(__unused void *arg, __unused wait_result_t result)
 
 		if (e != S10_I2C_OK || !s10_battery_view(r, &v)) {
 			failures++;
+			hakios_s10_sleep_look(-1);
 			hakios_say("s10_battery: %s, status %04x VCELL %04x SOC %04x: not believed (%u in a row)\n", s10_i2c_error(e),
 			    e == S10_I2C_OK ? r[BAT_STATUS] : 0, e == S10_I2C_OK ? r[BAT_VCELL] : 0, e == S10_I2C_OK ? r[BAT_SOC] : 0,
 			    failures);
@@ -315,6 +318,7 @@ s10_battery_thread(__unused void *arg, __unused wait_result_t result)
 			.design_uah = 3400000,                  /* battery,battery_full_capacity of the phone's device tree */
 		};
 		hakios_battery_report(&b);
+		hakios_s10_sleep_look(v.external);
 		if (v.percent != said.percent || v.external != said.external || v.status != said.status) {
 			hakios_say("s10_battery: %d %%, %d mV, %d mA, %s, charger state %x; %d of %d mAh; temperature register %04x, "
 			    "CONFIG %04x: %d hundredths of a degree\n", v.percent, v.mv, v.ma, !v.external ? "on battery" : v.status == 4 ? "full" : "on a cable",

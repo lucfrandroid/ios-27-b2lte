@@ -69,6 +69,9 @@ main(void)
 	CHECK(!s10_core_powered(6));
 	status = 1;
 	CHECK(s10_core_powered(6));
+	/* syssleep=3: off the cable, and 15 minutes after the last sleep began */
+	CHECK(s10_sleep_may(0, 100, 0) && !s10_sleep_may(1, 100, 0) && !s10_sleep_may(-1, 100, 0));
+	CHECK(!s10_sleep_may(0, 1000 + 899, 1000) && s10_sleep_may(0, 1000 + 900, 1000) && !s10_sleep_may(1, 5000, 1000));
 	fprintf(stderr, "s10_sleep_test: %s\n", failures ? "FAILED" : "ok");
 	return failures != 0;
 }

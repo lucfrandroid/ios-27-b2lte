@@ -164,6 +164,28 @@ cp_look(const char *when)
 }
 
 /*
+ * Whether the modem wrote anything in the rings' memory since the copy: how many words, and where the first ones are, never
+ * what they hold. Ours are left out: the magic, the heads and tails, the boot words' two frames.
+ */
+static uint32_t
+cp_changes(const uint8_t *now, const uint8_t *before, uint32_t bytes)
+{
+	uint32_t changed = 0;
+
+	for (uint32_t at = 0; at < bytes; at += 4) {
+		if (*(const volatile uint32_t *)(const void *)(now + at) == *(const uint32_t *)(const void *)(before + at) || at == 0 ||
+		    (at >= 8 && at < RINGS_END) || (at >= RAW_UP && at < RAW_UP + 16)) {
+			continue;
+		}
+		if (changed++ < 16) {
+			cp_say("s10_cp: the rings' memory: + %x is not what it was\n", at);
+		}
+	}
+	cp_say("s10_cp: the rings' memory: %u words changed that are not ours\n", changed);
+	return changed;
+}
+
+/*
  * One boot word, and the answer it must have. Before the rings above exist, channel 215 goes through the older raw rings. No
  * interrupt goes with it: LOS link_device_shmem.c xmit_udl() raises none.
  */

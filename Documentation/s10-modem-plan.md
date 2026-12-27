@@ -3,7 +3,7 @@
 Steps 1 and 2a (`s10_cp=1`, read only; `s10_cp=2`, the firmware copied into the modem's memory) have run on the phone (boot-hw61,
 boot-hw63). Step 2b (`s10_cp=3`, the first start) has run once, on boot-hw64: **the modem's
 boot code runs, and the modem switches off again**. Step 2c (`s10_cp=4`, past its boot code) ran on
-boot-hw69 with a mistake of ours, corrected since: the corrected one has **not** run.
+boot-hw69 with a mistake of ours, then corrected on boot-hw72: **the modem does not read the first boot word**. Why is open.
 
 Sources: **LOS** LineageOS android_kernel_samsung_exynos9820, `drivers/misc/modem_v1`, `mcu_ipc`, `cal-if` (GPL-2.0: facts
 only, no code); **DT** the phone's own device tree; **LOG** the phone's own kernel log under Samsung's kernel; **S20** Jesvi's
@@ -126,7 +126,7 @@ ranges in the firmware's map are apart from ours: 0xF0000000 to 0xFD900000 with 
 Not settled by the source:
 - The phone's revision: Samsung reads GPIOs; here it is what S-Boot told Android on this phone (26).
 
-## Step 2c: `s10_cp=4`, past its boot code (run once on boot-hw69, corrected since)
+## Step 2c: `s10_cp=4`, past its boot code (boot-hw69, boot-hw72: no answer)
 
 **First run: no answer to 0x900D, by our own mistake.** The word was put in the wrong place. The older rings have two layouts in
 Samsung's source; the one used here needs `CONFIG_MODEM_IF_LEGACY_QOS`, which this phone's kernels do not have:
@@ -137,9 +137,34 @@ Samsung's source; the one used here needs `CONFIG_MODEM_IF_LEGACY_QOS`, which th
 | from it: head, tail, buffer | 48, 52, 0x200000 | **32, 36, 0x200000** |
 
 Proved three ways: the configuration inside the Android kernel this phone ran (backup of 3 November), the code of that same kernel,
-which has all of these numbers, and LOS `link_device_memory.h`. The modem never had a word to answer. That it now answers is
-**not** proved until it runs. The log now has both sides' heads and tails, the mailbox and the interrupts around each word, and says
-whether the modem has read it.
+which has all of these numbers, and LOS `link_device_memory.h`. The modem never had a word to answer.
+
+**Second run, boot-hw72, the right ring: the word is not read.** Head 8, tail 0 after 8 s, nothing raised, its state still 2.
+
+Compared with the machine code of the Android kernel this phone ran (`shmem_security_request`, `s5000ap_on`, `s5000ap_boot_on`,
+`shmem_start_download`, `shmem_send`, `xmit_udl`, `shm_probe`, the four PMU sequences):
+
+| | Samsung | Here |
+| --- | --- | --- |
+| PMU: CP_CTRL_S bit 3, 0x3000, 0x3004, 0x3024 | same registers, values and order | the same |
+| Mailbox cleared, word 2, AP2CP_CFG = 1, wait for a state | the same; word 2 bit 17 only if the log in RAM is on | the same, bit 17 at 0 |
+| Heads and tails to 0, then "BOOT" at 0 | the same; the word at 4 (access) is not written, no interrupt raised | the same |
+| Boot word: 8 bytes at 0x3000, head to 8 | no interrupt | the same |
+| Shared memory at 0xF0000000 + 0xB200000 | the firmware's map, and the device tree says the same | the same |
+| Base and size of the modem's memory for EL3 | the arguments of the mode 0 request | the same; those functions write no other base register |
+| **When it is powered** | **in the first security request, the mode 2 one, before the sections are written** | **after they are written** |
+| **Mode 2** | **(2, 0, 0), before the sections** | **left out** |
+| The table (TOC) at + 0x8000 | cbd does not write it | written |
+
+What mode 2 does is inside EL3; no source here shows it, so it stays out. 0x50000000 plays no part before INIT_START.
+State 2 is no leftover: word 3 was 0 with the modem off, and we clear it before AP2CP_CFG, so it was said after that. Whether before
+or after AP2CP_CFG = 1 was not logged; it is now.
+
+**What settles it** is the modem's own boot code, 8 KB of RADIO, which nobody here has read: `s10_cp_boot=1` puts it in the log
+of `kern.hakios.cp=1`, read only, the modem not started. That log holds Samsung's code: never committed or shared.
+`s10_cp=4` now also compares the 5 MB of shared memory before and after: how many words the modem changed, and where. The
+modem's own memory is not read after EL3's check: Samsung's kernel asks for it with another request first (mode 1), so EL3
+may have shut it.
 
 Read in this phone's own `cbd` (from its VENDOR, build of 2021-12-31): facts only, nothing copied. It knows several modems and
 none by the name "S5000". The path taken here is its "ss310" one, over shared memory: this phone's `init.baseband.rc` starts

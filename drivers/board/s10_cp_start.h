@@ -167,6 +167,9 @@ cp_start(struct cp_start *s)
 	if (checked != CP_BOOTED) {
 		return checked;
 	}
+	/* whose the boot state of step 6 is: said by its code after step 5, or there before it */
+	cp_say("s10_cp: start: before the mailbox is cleared: words %x %x %x %x, AP2CP_CFG %x\n", cp_rd(CP_BOX, BOX_WORD(0)),
+	    cp_rd(CP_BOX, BOX_WORD(1)), cp_rd(CP_BOX, BOX_WORD(2)), cp_rd(CP_BOX, BOX_WORD(3)), cp_rd(CP_CFG, 0));
 	/* LOS modem_ctrl_s5000ap.c s5000ap_on() */
 	CP_STEP("4, the mailbox cleared, our state %x\n", s->state);
 	for (unsigned i = 0; i < BOX_WORDS; i++) {
@@ -174,6 +177,7 @@ cp_start(struct cp_start *s)
 	}
 	cp_wr(CP_BOX, BOX_WORD(2), s->state);
 	CP_STEP("5, AP2CP_CFG: its processor runs from here\n");
+	cp_say("s10_cp: start: right before it runs: its state %x\n", cp_rd(CP_BOX, BOX_WORD(3)));
 	cp_wr(CP_CFG, 0, 1);
 	if (cp_rd(CP_CFG, 0) != 1) {
 		cp_say("s10_cp: start: AP2CP_CFG does not stay\n");

@@ -10,7 +10,12 @@ For `drivers/board/s10_cp*`. The way and what is known: [s10-modem-plan.md](s10-
   starting it each time from the same file harms anything is not known; nothing in EFS changes.
 - **Speeds.** It asks for processor, memory and bus speeds (words 5 to 7). We tell it that there are none to choose from and answer
   nothing. Whether LTE keeps up with the memory's speed as it is: not known.
-- **Mode 2** of the security request, which `cbd` makes first, is left out. EL3 took the firmware without it.
+- **Why the modem does not read the first boot word** (boot-hw72). Its code sets its state, then never moves the ring's tail.
+  Two differences from Samsung's order are left: power and mode 2 before the sections are written. See step 2c of the plan.
+- **Mode 2** of the security request, which `cbd` makes first, is left out. EL3 took the firmware without it. Only EL3's code would say
+  what it does, or that it writes nothing that lasts.
+- **The word at 4 of the shared memory** read 0x2002 on boot-hw72. Neither we nor Samsung's kernel write it before INIT_START. Whether the
+  modem did, or S-Boot left it: the next `s10_cp=4` says.
 - **JSON.** This phone's library can send some commands as JSON, if the modem lists them (`IpcTxCfgGetSupportJsonCmdList`). Whether this
   one does: not known. The three questions of `s10_cp=7` are in the older form.
 - **SIM status.** The S20 refused the question `05 01`, and told the state by itself. This phone's library has the same question.

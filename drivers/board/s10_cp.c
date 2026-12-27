@@ -230,6 +230,29 @@ look_radio(uint8_t *buffer, struct cp_toc_entry entry[CP_TOC_ENTRIES], uint32_t 
 	return n;
 }
 
+/*
+ * s10_cp_boot=1: the modem's boot code, 8 KB of RADIO, in the log, twice since the console loses lines. It says what the modem
+ * waits for. It is Samsung's: such a log is never committed nor given away.
+ */
+static void
+show_boot(uint8_t *buffer, const struct cp_toc_entry *boot)
+{
+	if (boot == NULL || boot->size > CHUNK || (boot->size & 15) != 0 ||
+	    hakios_ufs_read_partition("radio", boot->offset, buffer, boot->size, NULL) != 0) {
+		hakios_say("s10_cp: BOOT is not read\n");
+		return;
+	}
+	for (uint32_t at = 0; at < 2 * boot->size; at += 16) {
+		uint32_t w[4], from = at % boot->size;
+
+		memcpy(w, buffer + from, sizeof(w));
+		hakios_say("s10_cp: BOOT %04x: %08x %08x %08x %08x %08x\n", from, w[0], w[1], w[2], w[3], w[0] ^ w[1] ^ w[2] ^ w[3] ^ from);
+		if (at % 256 == 0) {
+			sleep_ms(20);
+		}
+	}
+}
+
 static uint32_t
 window_crc(const uint8_t *window, uint64_t at, uint32_t size, uint8_t *buffer)
 {
@@ -525,6 +548,7 @@ start_modem(const struct cp_toc_entry *entry, unsigned n, unsigned level, uint8_
 		.words = words };
 	struct cp_link *link = NULL;
 	struct cp_files files = { 0 };
+	uint8_t *before = level == 4 ? kalloc_data(CP_IPC_BYTES, Z_WAITOK) : NULL;
 	uint64_t deadline;
 	enum cp_end end;
 	bool off;
@@ -537,7 +561,12 @@ start_modem(const struct cp_toc_entry *entry, unsigned n, unsigned level, uint8_
 		if (settings != NULL) {
 			(void)memset_s(settings, CP_NV_BYTES, 0, CP_NV_BYTES);
 		}
+		kfree_data(before, CP_IPC_BYTES);
 		return;
+	}
+	if (before != NULL) {
+		memcpy(before, (uint8_t *)(uintptr_t)block[CP_IPC], CP_IPC_BYTES);
+		cp_look("before the start");
 	}
 	s.boot_size = cp_toc_find(entry, n, "BOOT")->size;
 	s.main_size = cp_toc_find(entry, n, "MAIN")->size;
@@ -547,6 +576,10 @@ start_modem(const struct cp_toc_entry *entry, unsigned n, unsigned level, uint8_
 	hakios_say("s10_cp: start: the end: %s\n", cp_end_name(end));
 	if (words && end == CP_BOOTED) {
 		talk(link, &files, level);
+	}
+	if (before != NULL) {
+		(void)cp_changes((uint8_t *)(uintptr_t)block[CP_IPC], before, CP_IPC_BYTES);
+		kfree_data(before, CP_IPC_BYTES);
 	}
 	/* false: it fired, and is done with the modem */
 	off = thread_call_cancel_wait(watchdog) ? cp_stop() : (s10_rd(block[CP_PMU], PMU_CP_STATUS) & 1) == 0;
@@ -566,7 +599,7 @@ s10_cp_thread(void *argument, __unused wait_result_t result)
 {
 	const unsigned level = (unsigned)(uintptr_t)argument;
 	bool load = level >= 2, start = level >= 3;
-	uint32_t good = 0;
+	uint32_t good = 0, show = 0;
 	struct cp_toc_entry entry[CP_TOC_ENTRIES];
 	uint8_t *buffer = kalloc_data(CHUNK, Z_WAITOK);
 	uint8_t *settings = level >= 5 ? settings_get() : NULL;
@@ -578,6 +611,10 @@ s10_cp_thread(void *argument, __unused wait_result_t result)
 		bool off = look_registers(), free = look_ranges();
 
 		n = look_radio(buffer, entry, &good);
+		/* s10_cp_boot=1 with kern.hakios.cp=1, the modem's boot code (Samsung's, 8 KB of RADIO, read only) in the log, never to be shared */
+		if (level == 1 && PE_parse_boot_argn("s10_cp_boot", &show, sizeof(show)) && show == 1) {
+			show_boot(buffer, cp_toc_find(entry, n, "BOOT"));
+		}
 		if (!load) {
 			look_window(buffer, entry, n);
 		} else if (off && free) {

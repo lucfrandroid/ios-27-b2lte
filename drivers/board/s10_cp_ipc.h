@@ -392,6 +392,7 @@ cp_ask(struct cp_link *l, uint8_t group, uint8_t index, const uint8_t *data, uin
 }
 
 #include "s10_cp_sim.h"
+#include "s10_cp_data.h"
 
 /*
  * SIM state; a lock of the SIM: how many follow, which, its key, tries left (IpcRxSecLockInfo); registration: kind of network, domain, state (its area and cell come after them: left out); signal; power; which
@@ -403,7 +404,8 @@ cp_told(uint32_t t, const struct cp_ipc *m)
 {
 	static const struct { uint8_t group, index, bytes; const char *name; } known[] = { { 5, 1, 2, "SIM state" },
 		{ 5, 8, 4, "SIM lock, tries left last" },
-		{ 8, 5, 3, "registration" }, { 7, 6, 1, "signal, -dBm" }, { 1, 7, 1, "power" }, { 0x80, 1, 5, "answer to" } };
+		{ 8, 5, 3, "registration" }, { 7, 6, 1, "signal, -dBm" }, { 1, 7, 1, "power" }, { 0x80, 1, 5, "answer to" },
+		{ 0x0D, 0x10, 3, "connection, its state, cause" } };
 	const char *name = "message";
 	char hex[16] = "";
 	uint32_t shown = 0;
@@ -428,10 +430,11 @@ cp_told(uint32_t t, const struct cp_ipc *m)
  * CP_END: INIT_END is said, after which the modem works by itself, its radio too (Jesvi, on the S20); CP_HOLD stops short of
  * that. CP_ASK: also, every 10 s once it is on, questions: the SIM's state and its PIN's tries, the registration for calls and for
  * data. CP_PIN: also, the SIM's own every 5 s, and one PIN taken from the owner (s10_cp_sim.h).
+ * CP_DATA: also, one connection asked for (s10_cp_data.h); its packets are not carried yet.
  * *state: how far it went. True: the modem did not say that it crashed.
  */
 enum cp_talk { TALK_NOTHING, TALK_RINGS, TALK_UP, TALK_ON };
-enum cp_much { CP_HOLD, CP_END, CP_ASK, CP_PIN };
+enum cp_much { CP_HOLD, CP_END, CP_ASK, CP_PIN, CP_DATA };
 
 #define CP_ENDS         5u              /* LOS cmd_phone_start_handler(): INIT_END, then again for 4 more */
 
@@ -524,6 +527,7 @@ cp_talk(struct cp_link *l, struct cp_files *files, uint32_t ms, enum cp_much muc
 				} else if ((ch == CH_IPC0 || ch == CH_IPC0 + 1) && cp_ipc_read(l->frame, n, &m)) {
 					cp_told(t, &m);
 					cp_sim_told(t, &m);
+					cp_data_told(t, &m);
 					if (m.group == 1 && m.index == 1 && *state == TALK_UP) {
 						*state = TALK_ON;       /* PWR_UP: it takes messages from here on */
 						asked = asked_sim = t;
@@ -534,10 +538,13 @@ cp_talk(struct cp_link *l, struct cp_files *files, uint32_t ms, enum cp_much muc
 		if (*state != TALK_ON) {
 			continue;
 		}
-		if (much == CP_PIN) {
+		if (much >= CP_PIN) {
 			cp_pin_step(l, t);
 		}
-		if (much >= CP_ASK && t - asked_sim >= (much == CP_PIN ? CP_SIM_EVERY : 10000)) {
+		if (much == CP_DATA) {
+			cp_data_step(l, t);
+		}
+		if (much >= CP_ASK && t - asked_sim >= (much >= CP_PIN ? CP_SIM_EVERY : 10000)) {
 			asked_sim = t;
 			if (!cp_sim_ask(l)) {
 				cp_say("s10_cp: talk: a question does not go\n");

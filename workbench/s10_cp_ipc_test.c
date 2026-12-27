@@ -295,9 +295,60 @@ pin_start(uint8_t key, uint8_t tries, bool quiet, uint32_t at)
 	return pins;
 }
 
+/* the start with data: abroad, then at home, then an address */
+static bool data_play, abroad_only;
+static uint32_t data_seen;
+
+static void
+script_data(uint32_t t)
+{
+	static const uint8_t power_up[] = { 8, 0, 1, 0, 1, 1, 3, 0xAD }, abroad[] = { 10, 0, 1, 0, 8, 5, 3, 4, 3, 6 },
+		calls[] = { 10, 0, 1, 0, 8, 5, 3, 4, 2, 2 }, home[] = { 10, 0, 1, 0, 8, 5, 3, 4, 3, 2 };
+	static const uint16_t length[4] = { 337, 10, 149, 248 };
+	static const uint8_t index[4] = { 0x14, 3, 1, 4 };
+
+	if (t == 5 || t == 10) {
+		modem_says(t == 5 ? 0xC1 : 0xC8);
+	} else if (t == 100) {
+		say(235, 0xF8, power_up, sizeof(power_up), sizeof(power_up) + 4);
+		say(235, 0xF8, abroad, sizeof(abroad), sizeof(abroad) + 4);
+		say(235, 0xF8, calls, sizeof(calls), sizeof(calls) + 4);
+	} else if (t == 2000 && !abroad_only) {
+		say(235, 0xF8, home, sizeof(home), sizeof(home) + 4);
+	} else if (t > 100) {
+		struct seen r = find(235, 0);
+
+		for (; *r.rp != *r.wp; *r.rp = (uint16_t)((*r.rp + 1u) % r.count)) {
+			const uint8_t *m = ipc + word(r.addresses + *r.rp * 4u) + 4;
+
+			if (m[4] != 0x0D) {
+				continue;
+			}
+			assert(t >= 2000 && data_seen < 4 && m[0] == (length[data_seen] & 0xFF) && m[1] == length[data_seen] >> 8);
+			assert(m[5] == index[data_seen] && m[6] == 3 && m[7] == 1);
+			if (data_seen == 0) {
+				assert(m[8] == 1 && m[9] == 2 && strcmp((const char *)m + 10, "internet.test") == 0 && m[0x14F] == 2 && m[0x86] == 0);
+			} else if (data_seen == 2) {
+				assert(m[8] == 2 && m[9] == 2 && strcmp((const char *)m + 10, "internet.test") == 0);
+			} else if (data_seen == 3) {
+				uint8_t ip[7 + 0x9A] = { 0xA1, 0, 1, 0, 0x0D, 9, 3, 2, 0x01, 0x20, 10, 20, 30, 40, 9, 9, 9, 9 };
+
+				assert(m[8] == 2 && m[9] == 0);
+				ip[0x9F] = 0x78, ip[0xA0] = 5;
+				say(235, 0xF8, ip, sizeof(ip), sizeof(ip) + 4);
+			}
+			data_seen++;
+		}
+	}
+}
+
 static void
 script(uint32_t t)
 {
+	if (data_play) {
+		script_data(t);
+		return;
+	}
 	static uint8_t q[50000];
 	/* {length, 1, 0, group, index, type, contents}: contents that must not be in the log */
 	static const uint8_t message[] = { 11, 0, 1, 0, 0x0A, 2, 2, 'S', 'E', 'C', 'R' };
@@ -457,6 +508,21 @@ main(void)
 	assert(pin_start(1, 2, false, 12000) == 0 && strstr(lines, "PIN: ") == NULL);
 	assert(pin_start(2, 10, false, 12000) == 0 && strstr(lines, "PIN: ") == NULL);  /* it wants its PUK */
 	assert(pin_start(1, 3, true, 25000) == 0 && strstr(lines, "PIN: not taken any more") != NULL);
+
+	/* data: only at home, once, its address read and not said */
+	assert(!cp_apn_set("a b") && !cp_apn_set("") && cp_apn_set("internet.test"));
+	data_play = abroad_only = true;
+	for (unsigned i = 0; i < 2; i++, abroad_only = false) {
+		memset(ipc, 0, 0x300000);
+		cp_sim = (struct cp_sim){ .lock = 0xFF };
+		lines[0] = 0;
+		tells = now = 0;
+		assert(cp_talk(&l, &files, 30000, CP_DATA, &state) && state == TALK_ON);
+		assert(cp_data.up == (i == 1) && data_seen == i * 4u);
+	}
+	assert(memcmp(&cp_data.session, "\x0A\x14\x1E\x28\x09\x09\x09\x09\0\0\0\0\x78\x05", 14) == 0);
+	assert(strstr(lines, "IPv4 address (not shown) and a name server, MTU 1400\n") != NULL && strstr(lines, "internet.test") == NULL);
+	data_play = false;
 
 	/* a modem that reads nothing: 15 frames, then no more, and no hang */
 	files_wait = true;

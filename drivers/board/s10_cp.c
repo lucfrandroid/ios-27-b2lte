@@ -24,6 +24,8 @@
  *   7            also, on kern.hakios.cp=7, in place of 6: for a minute, and asked for the SIM's state, its PIN's tries and its registration
  *   8            also, on kern.hakios.cp=8, in place of 7: for five minutes, and one PIN, typed by the owner in our app SIM PIN
  *                (userland/sim-pin), given to the SIM when it asks for one and has 3 tries left (s10_cp_sim.h)
+ *   9            also, on kern.hakios.cp=9, in place of 8: once registered at home, never abroad, one mobile data connection asked
+ *                for on the APN of kern.hakios.cp_apn, until its address comes (s10_cp_data.h). Its packets are not carried yet
  *
  * Without 3 no register is written, no secure call made and the modem not started. No partition is ever written: what the modem
  * writes in its settings is kept in memory and lost. Without 5 EFS is not opened; SEC_EFS and CPEFS never are.
@@ -514,7 +516,7 @@ talk(struct cp_link *l, struct cp_files *files, unsigned level)
 		return;
 	}
 	/* INIT_END only with the phone's own settings (s10_cp_thread): without calibration nobody knows how it transmits */
-	alive = cp_talk(l, files, talk_ms(level), level >= 8 ? CP_PIN : level == 7 ? CP_ASK : level == 6 ? CP_END : CP_HOLD, &state);
+	alive = cp_talk(l, files, talk_ms(level), level >= 9 ? CP_DATA : level == 8 ? CP_PIN : level == 7 ? CP_ASK : level == 6 ? CP_END : CP_HOLD, &state);
 	cp_look("after the talk");
 	hakios_say("s10_cp: talk: the end: %s%s; %u frames, %u refused; settings read %u, written %u, failed %u\n", how_far[state],
 	    alive ? "" : ", it says that it CRASHED", l->frames, l->refused, files->reads, files->writes, files->failed);
@@ -619,7 +621,7 @@ cp_sysctl SYSCTL_HANDLER_ARGS
 	if (error != 0 || !changed) {
 		return error;
 	}
-	if (value < 1 || value > 8 || (uint32_t)value > cp_level) {
+	if (value < 1 || value > 9 || (uint32_t)value > cp_level) {
 		return ENOTSUP;
 	}
 	if (__sync_lock_test_and_set(&cp_busy, true)) {
@@ -639,7 +641,7 @@ cp_sysctl SYSCTL_HANDLER_ARGS
 	return 0;
 }
 SYSCTL_PROC(_kern_hakios, OID_AUTO, cp, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, 0, 0, cp_sysctl, "I",
-    "1: look at the modem, read only (boot-arg s10_cp=1); 2: its firmware copied into its memory, not started (s10_cp=2); 3: the modem started, listened to and switched off (s10_cp=3); 4: the same past its boot code (s10_cp=4); 5: its settings read from EFS and checked, the modem not touched (s10_cp=5); 6: the modem started with them for 20 s: IT TRANSMITS (s10_cp=6); 7: for a minute, asked for SIM and registration (s10_cp=7); 8: for five minutes, and the SIM's PIN taken once from the app (s10_cp=8)");
+    "1: look at the modem, read only (boot-arg s10_cp=1); 2: its firmware copied into its memory, not started (s10_cp=2); 3: the modem started, listened to and switched off (s10_cp=3); 4: the same past its boot code (s10_cp=4); 5: its settings read from EFS and checked, the modem not touched (s10_cp=5); 6: the modem started with them for 20 s: IT TRANSMITS (s10_cp=6); 7: for a minute, asked for SIM and registration (s10_cp=7); 8: for five minutes, and the SIM's PIN taken once from the app (s10_cp=8); 9: the same, and one mobile data connection asked for, at home only (s10_cp=9)");
 
 /* What the app that asks for the PIN shows: cp_sim_state(); nothing of the PIN */
 static int
@@ -681,6 +683,35 @@ cp_pin_sysctl SYSCTL_HANDLER_ARGS
 	cp_wipe(digits, sizeof(digits));
 	return error;
 }
+
+/* the operator's APN, given before the start by root. Read: only whether there is one */
+static int
+cp_apn_sysctl SYSCTL_HANDLER_ARGS
+{
+	char apn[CP_APN_MOST + 2] = "";
+	const char *set = cp_data.apn[0] != 0 ? "set" : "not set";
+	int error = SYSCTL_OUT(req, set, strlen(set) + 1);
+
+#pragma unused(oidp, arg1, arg2)
+	if (error != 0 || req->newptr == USER_ADDR_NULL) {
+		return error;
+	}
+	if (req->newlen >= sizeof(apn)) {
+		return EINVAL;
+	}
+	error = SYSCTL_IN(req, apn, req->newlen);
+	if (error != 0) {
+		return error;
+	}
+	if (__sync_lock_test_and_set(&cp_busy, true)) {
+		return EBUSY;
+	}
+	error = cp_apn_set(apn) ? 0 : EINVAL;
+	__sync_lock_release(&cp_busy);
+	return error;
+}
+SYSCTL_PROC(_kern_hakios, OID_AUTO, cp_apn, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, cp_apn_sysctl, "A",
+    "s10_cp=9: the operator's APN for mobile data, before the start");
 SYSCTL_PROC(_kern_hakios, OID_AUTO, cp_pin, CTLTYPE_OPAQUE | CTLFLAG_WR | CTLFLAG_LOCKED | CTLFLAG_ANYBODY, NULL, 0, cp_pin_sysctl, "S",
     "s10_cp=8: the SIM's PIN, once, from the app dev.hakios.simpin; never read back");
 
@@ -699,11 +730,12 @@ hakios_s10_cp_init(void)
 	 * 5 also, on kern.hakios.cp=5: its settings read from EFS (read only) and checked, the modem not touched; 6 also, on
 	 * kern.hakios.cp=6, in place of 3: started with them, INIT_END said, 20 s: IT TRANSMITS; 7 also, on kern.hakios.cp=7, in place
 	 * of 6: for a minute, asked for the SIM's state and the registration; 8 also, on kern.hakios.cp=8, in place of 7: for five minutes, and one PIN typed in the app SIM PIN is given to
-	 * the SIM if it asks for one and has 3 tries left
+	 * the SIM if it asks for one and has 3 tries left; 9 also, on kern.hakios.cp=9, in place of 8: and, registered at home, one
+	 * mobile data connection asked for on the APN that kern.hakios.cp_apn was given; no packet is carried yet
 	 */
 	if (!PE_parse_boot_argn("s10_cp", &on, sizeof(on)) || on == 0 || b == NULL || b->name == NULL || strcmp(b->name, "beyond1lte") != 0) {
 		return;
 	}
 	cp_level = on;
-	hakios_say("s10_cp: s10_cp=%u: sysctl kern.hakios.cp=1 looks at the modem%s\n", on, on >= 3 ? ", 2 loads it, 3 STARTS it (4, 6, 7 and 8 too, if s10_cp is as high), 5 reads its settings" : on >= 2 ? ", 2 loads it, not started" : "");
+	hakios_say("s10_cp: s10_cp=%u: sysctl kern.hakios.cp=1 looks at the modem%s\n", on, on >= 3 ? ", 2 loads it, 3 STARTS it (4 and 6 to 9 too, if s10_cp is as high), 5 reads its settings" : on >= 2 ? ", 2 loads it, not started" : "");
 }

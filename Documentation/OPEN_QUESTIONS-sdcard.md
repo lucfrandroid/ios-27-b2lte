@@ -61,4 +61,14 @@ can write to a card.
   disk's "mount by itself" away. hfs.fs has two (`Apple_Boot` and its GUID). The mount then ends in ECANCELED without a line.
 - `IOMedia::matchPropertyTable()` (`drivers/iokit/BoardMedia.cpp`) compares them now. With it, by Apple's own tables, the
   partition matches ntfs (put off) and exFAT alone, and neither takes the mount away.
-- **Not known: the mount itself**, which has not run yet: " Mount options", then "mounted disk" or "unable to mount".
+
+## Why boot-hw70 got to the mount and lost it
+
+- [M] " Mount options nodev,noowners,nosuid,rdonly", then `userfsd` starts UVFSService for the partition, and its connection
+  breaks 1.7 s later. No crash: the kernel logs one for every signal that dumps core.
+- By UVFSService's code: it asks `userfs_helper` for `/dev/rdisk2s1` to read and write (0x100003500) and tries again to read
+  only when the error is 13, EACCES (0x10000368c). Any other error ends it: `notifyMainServiceAndExit`, `exit()`. Our disk
+  answered EROFS, 30. It answers EACCES now (`disk_open()`, `s10_sd.c`).
+- By the same code, the first mount makes no check (0x100004504), and the other path, the only one that may repair, leaves it
+  out for a disk opened to read only (0x100006070): a dirty volume is not repaired.
+- **Not known: what comes after the open.** Its own log says so with `UVFSService` in `exec_env` and in `inject.conf`.

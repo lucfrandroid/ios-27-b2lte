@@ -184,10 +184,11 @@ disk_read(unsigned m, uint64_t offset, uint8_t *p, uint64_t length)
 	return disk_gone ? ENXIO : e != SD_OK ? EIO : 0;
 }
 
+/* (EACCES to a writer, not EROFS: iOS' UVFSService opens to write first, and again to read after that error alone) */
 static int
 disk_open(dev_t dev, int flags, __unused int devtype, __unused proc_t p)
 {
-	return minor(dev) > 1 || !disk_on || disk_gone ? ENXIO : flags & FWRITE ? EROFS : 0;
+	return minor(dev) > 1 || !disk_on || disk_gone ? ENXIO : flags & FWRITE ? EACCES : 0;
 }
 
 static int

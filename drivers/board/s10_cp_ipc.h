@@ -2,7 +2,7 @@
  * What the Galaxy S10's processor and its modem say to each other once the modem's boot code is done: the rings in the
  * shared memory, the handshake, and the modem's requests for files (s10_cp_rfs.h). Apart from the kernel so that a host
  * test plays the modem (workbench/s10_cp_ipc_test.c). The file that includes this one defines the functions s10_cp_start.h
- * names.
+ * names, and cp_carry() and cp_go_on() below.
  *
  * Layout and order from LOS (s10_cp_start.h): include/sbd.h, link_device_memory_sbd.c, link_device_shmem.c, sipc5.h,
  * link_rx_pktproc.h, link_rx_zerocopy.c, mcu_ipc/shm_ipc.c; the channels from this phone's device tree (mif_pdata/iodevs).
@@ -36,7 +36,7 @@
 #define PKT_COUNT       8192u
 #define PKT_ONE         24u
 #define PKT_DATA        0x100000u
-#define PKT_MAPPED      0x34000u        /* the descriptors: all of the spare memory that is touched here */
+#define PKT_MAPPED      0x34000u        /* the descriptors: all of the spare memory that is touched without data */
 #define ZERO_COPY       (CP_SPARE_BYTES - 0x500000u)
 #define ZERO_COPY_ONE   2048u
 #define ZERO_COPY_FROM  0x4E00000u      /* from the rings' start to the spare memory, as the modem sees both */
@@ -58,13 +58,22 @@ static const struct cp_channel {
 #define CP_CHANNELS     (sizeof(cp_channels) / sizeof(cp_channels[0]))
 
 struct cp_link {
-	uint8_t *ipc, *spare;                   /* mapped not cached: all of it, and PKT_MAPPED of it */
+	uint8_t *ipc, *spare;                   /* mapped not cached: all of it, and PKT_MAPPED of it, all of it for data */
 	struct cp_ring { uint32_t rp, wp, sizes, data; } ring[CP_CHANNELS][2];  /* offsets from ipc */
 	uint32_t frames, refused;
 	uint32_t otp[2];                        /* this chip's, for the modem's converter: cp_before_end() */
 	uint8_t number;                         /* of our last message */
 	uint8_t frame[CP_FRAME];
+	struct { uint32_t rear, ring, in, out, dropped, full; } net;    /* s10_cp_net.h: the next in the engine, in the last ring; counts */
+	bool carried;                           /* cp_carry() took the packets: this file leaves them alone */
+	uint8_t packet[2048];
 };
+
+struct cp_session;
+/* a connection is there: its packets go to and from iOS from now on. NULL: no longer, and nobody reads or sends them on return */
+static void cp_carry(struct cp_link *l, const struct cp_session *s);
+/* each second of the talk. False: it is to end */
+static bool cp_go_on(void);
 
 static inline uint16_t
 cp_half(const uint8_t *p)
@@ -143,6 +152,7 @@ cp_packets_make(struct cp_link *l)
 	for (uint32_t i = 0; i < PKT_RING + PKT_COUNT * PKT_ONE; i += 4) {
 		cp_set_word(l->spare + i, i < sizeof(info) ? info[i / 4] : 0);
 	}
+	l->net.rear = l->net.ring = 0;
 }
 
 static void
@@ -393,6 +403,7 @@ cp_ask(struct cp_link *l, uint8_t group, uint8_t index, const uint8_t *data, uin
 
 #include "s10_cp_sim.h"
 #include "s10_cp_data.h"
+#include "s10_cp_net.h"
 
 /*
  * SIM state; a lock of the SIM: how many follow, which, its key, tries left (IpcRxSecLockInfo); registration: kind of network, domain, state (its area and cell come after them: left out); signal; power; which
@@ -430,11 +441,14 @@ cp_told(uint32_t t, const struct cp_ipc *m)
  * CP_END: INIT_END is said, after which the modem works by itself, its radio too (Jesvi, on the S20); CP_HOLD stops short of
  * that. CP_ASK: also, every 10 s once it is on, questions: the SIM's state and its PIN's tries, the registration for calls and for
  * data. CP_PIN: also, the SIM's own every 5 s, and one PIN taken from the owner (s10_cp_sim.h).
- * CP_DATA: also, one connection asked for (s10_cp_data.h); its packets are not carried yet.
+ * CP_DATA: also, one connection asked for (s10_cp_data.h), its packets carried (s10_cp_net.h). CP_STAY: also, no end but the
+ * owner's; after CP_SAID_MS its messages are not said any more and the questions come once a minute, so no PIN is taken then.
  * *state: how far it went. True: the modem did not say that it crashed.
  */
 enum cp_talk { TALK_NOTHING, TALK_RINGS, TALK_UP, TALK_ON };
-enum cp_much { CP_HOLD, CP_END, CP_ASK, CP_PIN, CP_DATA };
+enum cp_much { CP_HOLD, CP_END, CP_ASK, CP_PIN, CP_DATA, CP_STAY };
+
+#define CP_SAID_MS      300000u
 
 #define CP_ENDS         5u              /* LOS cmd_phone_start_handler(): INIT_END, then again for 4 more */
 
@@ -449,11 +463,20 @@ cp_said_again(uint32_t message, uint32_t times)
 static bool
 cp_talk(struct cp_link *l, struct cp_files *files, uint32_t ms, enum cp_much much, enum cp_talk *state)
 {
-	uint32_t asked = 0, asked_sim = 0, ends = 0, last = 0, same = 0;
+	uint32_t asked = 0, asked_sim = 0, ends = 0, last = 0, same = 0, step = 1, second = 0;
 	bool alive = true;
 
 	*state = TALK_NOTHING;
-	for (uint32_t t = 0; t < ms && !cp_given_up(); t++, cp_wait_ms(1)) {
+	for (uint32_t t = 0; t < ms && !cp_given_up(); t += step, cp_wait_ms(step)) {
+		/* shortcut: looked at every 10 ms once it stays on; the mailbox's interrupt instead, when the battery's use is measured */
+		step = much == CP_STAY && *state == TALK_ON ? 10 : 1;
+		if (t - second >= 1000) {
+			second = t;
+			if (!cp_go_on()) {
+				cp_say("s10_cp: talk: %u ms: told to stop\n", t);
+				break;
+			}
+		}
 		if ((cp_rd(CP_BOX, BOX_PENDING) & 1u << 16) != 0) {
 			uint32_t message;
 
@@ -473,6 +496,7 @@ cp_talk(struct cp_link *l, struct cp_files *files, uint32_t ms, enum cp_much muc
 			}
 			if (message == 0xC1) {                          /* cmd_init_start_handler() */
 				*state = TALK_NOTHING;
+				cp_carry(l, NULL);
 				cp_packets_make(l);
 				if (!cp_rings_make(l)) {
 					break;
@@ -509,15 +533,11 @@ cp_talk(struct cp_link *l, struct cp_files *files, uint32_t ms, enum cp_much muc
 		}
 		for (unsigned id = 0; id < CP_CHANNELS && *state != TALK_NOTHING; id++) {
 			const uint16_t ch = cp_channels[id].ch;
-			const struct cp_ring *r = &l->ring[id][CP_DOWN];
 			struct cp_ipc m;
 
-			if (ch == CH_PACKETS) {
-				/* packets are dropped: their buffers are the modem's again */
-				uint32_t in = cp_half(l->ipc + r->wp), count = cp_channels[id].ring[CP_DOWN].count;
-
-				if (in < count) {
-					cp_set_half(l->ipc + r->rp, (in + count - 1) % count);
+			if (ch == CH_URGENT || ch == CH_PACKETS) {
+				if (ch == CH_PACKETS && !l->carried) {
+					(void)cp_packets_in(l, NULL);   /* dropped: their buffers are the modem's again */
 				}
 				continue;
 			}
@@ -525,9 +545,11 @@ cp_talk(struct cp_link *l, struct cp_files *files, uint32_t ms, enum cp_much muc
 				if (ch == CH_FILES) {
 					cp_files_take(files, l, l->frame, n);
 				} else if ((ch == CH_IPC0 || ch == CH_IPC0 + 1) && cp_ipc_read(l->frame, n, &m)) {
-					cp_told(t, &m);
+					if (t < CP_SAID_MS) {
+						cp_told(t, &m);
+					}
 					cp_sim_told(t, &m);
-					cp_data_told(t, &m);
+					cp_data_told(l, t, &m);
 					if (m.group == 1 && m.index == 1 && *state == TALK_UP) {
 						*state = TALK_ON;       /* PWR_UP: it takes messages from here on */
 						asked = asked_sim = t;
@@ -541,16 +563,16 @@ cp_talk(struct cp_link *l, struct cp_files *files, uint32_t ms, enum cp_much muc
 		if (much >= CP_PIN) {
 			cp_pin_step(l, t);
 		}
-		if (much == CP_DATA) {
+		if (much >= CP_DATA) {
 			cp_data_step(l, t);
 		}
-		if (much >= CP_ASK && t - asked_sim >= (much >= CP_PIN ? CP_SIM_EVERY : 10000)) {
+		if (much >= CP_ASK && t - asked_sim >= (t >= CP_SAID_MS ? 60000 : much >= CP_PIN ? CP_SIM_EVERY : 10000)) {
 			asked_sim = t;
 			if (!cp_sim_ask(l)) {
 				cp_say("s10_cp: talk: a question does not go\n");
 			}
 		}
-		if (much >= CP_ASK && t - asked >= 10000) {
+		if (much >= CP_ASK && t - asked >= (t >= CP_SAID_MS ? 60000u : 10000u)) {
 			asked = t;
 			if (!cp_ask(l, 8, 5, (const uint8_t *)"\xFF\x02", 2) || !cp_ask(l, 8, 5, (const uint8_t *)"\xFF\x03", 2)) {
 				cp_say("s10_cp: talk: a question does not go\n");
@@ -558,6 +580,7 @@ cp_talk(struct cp_link *l, struct cp_files *files, uint32_t ms, enum cp_much muc
 		}
 	}
 	cp_said_again(last, same);
+	cp_carry(l, NULL);
 	return alive;
 }
 

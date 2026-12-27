@@ -25,7 +25,9 @@
  *   8            also, on kern.hakios.cp=8, in place of 7: for five minutes, and one PIN, typed by the owner in our app SIM PIN
  *                (userland/sim-pin), given to the SIM when it asks for one and has 3 tries left (s10_cp_sim.h)
  *   9            also, on kern.hakios.cp=9, in place of 8: once registered at home, never abroad, one mobile data connection asked
- *                for on the APN of kern.hakios.cp_apn, until its address comes (s10_cp_data.h). Its packets are not carried yet
+ *                for on the APN of kern.hakios.cp_apn, (s10_cp_data.h), its packets carried by en1 (s10_cp_net.h, cell.c): what iOS sends goes out
+ *   10           also, on kern.hakios.cp=10, in place of 9: the same without an end; kern.hakios.cp=0 switches the modem off, at
+ *                any level from 4. Refused where iOS may sleep by itself (syssleep=1 or 3)
  *
  * Without 3 no register is written, no secure call made and the modem not started. No partition is ever written: what the modem
  * writes in its settings is kept in memory and lost. Without 5 EFS is not opened; SEC_EFS and CPEFS never are.
@@ -42,6 +44,7 @@
 #include <machine/machine_routines.h>
 #include <pexpert/pexpert.h>
 #include <sys/board/input.h>
+#include <sys/board/ipa.h>
 #include <sys/errno.h>
 #include <sys/sysctl.h>
 #include <sys/ubc.h>
@@ -107,6 +110,99 @@ cp_given_up(void)
 #define cp_wait_ms(ms)  sleep_ms(ms)
 #define cp_say(...)     ((void)hakios_say(__VA_ARGS__))
 #include "s10_cp_ipc.h"
+
+/*
+ * en1's packets (cell.c), once the network gave an address. The lock: nobody is in the modem's memory once the talk has ended.
+ */
+static LCK_GRP_DECLARE(cp_net_group, "s10-cp-net");
+static LCK_MTX_DECLARE(cp_net_lock, &cp_net_group);
+static struct cp_link *cp_net;
+
+static bool
+cp_net_ready(void)
+{
+	return __atomic_load_n(&cp_net, __ATOMIC_ACQUIRE) != NULL;
+}
+
+static bool
+cp_net_transmit(uint8_t mux, const void *packet, size_t length)
+{
+	bool good;
+
+	lck_mtx_lock(&cp_net_lock);
+	good = cp_net != NULL && mux == CP_NET_MUX && cp_packet_out(cp_net, packet, length);
+	lck_mtx_unlock(&cp_net_lock);
+	return good;
+}
+
+static unsigned
+cp_net_poll(cp_packet_to receive)
+{
+	unsigned n = 0;
+
+	if (cp_net_ready()) {
+		lck_mtx_lock(&cp_net_lock);
+		n = cp_net != NULL ? cp_packets_in(cp_net, receive) : 0;
+		lck_mtx_unlock(&cp_net_lock);
+	}
+	return n;
+}
+
+static void
+cp_net_status(char *to, size_t size)
+{
+	lck_mtx_lock(&cp_net_lock);
+	if (cp_net != NULL) {
+		snprintf(to, size, "s10_cp: %u in, %u out, %u dropped, %u without room", cp_net->net.in, cp_net->net.out, cp_net->net.dropped,
+		    cp_net->net.full);
+	} else {
+		strlcpy(to, "s10_cp: off", size);
+	}
+	lck_mtx_unlock(&cp_net_lock);
+}
+
+static const struct hakios_cell_way cp_net_way = {
+	.name = "the Galaxy S10's modem", .hide = true, .transmit = cp_net_transmit, .poll = cp_net_poll, .ready = cp_net_ready,
+	.status = cp_net_status,
+};
+
+static void
+cp_carry(struct cp_link *l, const struct cp_session *s)
+{
+	if (s == NULL && !l->carried) {
+		return;
+	}
+	lck_mtx_lock(&cp_net_lock);
+	l->carried = s != NULL;
+	cp_net = s != NULL ? l : NULL;
+	lck_mtx_unlock(&cp_net_lock);
+	if (s == NULL) {                /* cell.c sees that it is not ready any more, and takes the link down */
+		cp_say("s10_cp: data: the packets stop: %u in, %u out, %u dropped, %u without room\n", l->net.in, l->net.out, l->net.dropped,
+		    l->net.full);
+		return;
+	}
+	hakios_cell_attach_on(&cp_net_way);
+	hakios_cell_session(true, OSReadBigInt32(s->address, 0), 0, 0, OSReadBigInt32(s->dns1, 0), OSReadBigInt32(s->dns2, 0), s->mtu);
+}
+
+/* s10_cp=10 has no end of its own: the watchdog is put off each second, so a talk that hangs still ends the modem */
+static thread_call_t cp_dog;
+static bool cp_told_off, cp_stays;
+
+static bool
+cp_go_on(void)
+{
+	uint64_t deadline;
+
+	if (__atomic_load_n(&cp_told_off, __ATOMIC_ACQUIRE)) {
+		return false;
+	}
+	if (cp_stays) {
+		clock_interval_to_deadline(35, NSEC_PER_SEC, &deadline);
+		thread_call_enter_delayed(cp_dog, deadline);
+	}
+	return true;
+}
 
 static int
 cp_efs_read(uint64_t at, uint8_t *out, uint32_t n)
@@ -460,7 +556,7 @@ cp_watchdog(__unused thread_call_param_t a, __unused thread_call_param_t b)
 #define CP_FILES_ROOM   (CP_NV_BYTES / 2 + 64)  /* libsec-ril.so takes no request of more than half of them */
 
 static bool
-talk_ready(struct cp_link **link, struct cp_files *files, uint8_t *settings)
+talk_ready(struct cp_link **link, struct cp_files *files, uint8_t *settings, unsigned level)
 {
 	volatile uint8_t *chip = (volatile uint8_t *)ml_io_map(CHIP_PA, 0x10000);
 	struct cp_link *l = kalloc_data(sizeof(*l), Z_WAITOK | Z_ZERO);
@@ -478,7 +574,7 @@ talk_ready(struct cp_link **link, struct cp_files *files, uint8_t *settings)
 	l->otp[0] = s10_rd(chip, CHIP_OTP);
 	l->otp[1] = s10_rd(chip, CHIP_OTP + 4);
 	l->ipc = (uint8_t *)(uintptr_t)block[CP_IPC];
-	l->spare = (uint8_t *)ml_io_map_wcomb(SPARE_PA, PKT_MAPPED);
+	l->spare = (uint8_t *)ml_io_map_wcomb(SPARE_PA, level >= 9 ? SPARE_BYTES : PKT_MAPPED);
 	return l->spare != NULL && files->nv != NULL && files->in != NULL && files->out != NULL;
 }
 
@@ -516,7 +612,7 @@ talk(struct cp_link *l, struct cp_files *files, unsigned level)
 		return;
 	}
 	/* INIT_END only with the phone's own settings (s10_cp_thread): without calibration nobody knows how it transmits */
-	alive = cp_talk(l, files, talk_ms(level), level >= 9 ? CP_DATA : level == 8 ? CP_PIN : level == 7 ? CP_ASK : level == 6 ? CP_END : CP_HOLD, &state);
+	alive = cp_talk(l, files, level >= 10 ? UINT32_MAX : talk_ms(level), level >= 10 ? CP_STAY : level == 9 ? CP_DATA : level == 8 ? CP_PIN : level == 7 ? CP_ASK : level == 6 ? CP_END : CP_HOLD, &state);
 	cp_look("after the talk");
 	hakios_say("s10_cp: talk: the end: %s%s; %u frames, %u refused; settings read %u, written %u, failed %u\n", how_far[state],
 	    alive ? "" : ", it says that it CRASHED", l->frames, l->refused, files->reads, files->writes, files->failed);
@@ -538,7 +634,7 @@ start_modem(const struct cp_toc_entry *entry, unsigned n, unsigned level, uint8_
 	block[CP_CFG] = (volatile uint8_t *)ml_io_map(AP2CP_CFG_PA, 0x1000);
 	block[CP_IPC] = (volatile uint8_t *)ml_io_map_wcomb(WINDOW_PA + IPC_AT, CP_IPC_BYTES);
 	if (watchdog == NULL || block[CP_CFG] == NULL || block[CP_IPC] == NULL ||
-	    (words && !talk_ready(&link, &files, settings))) {
+	    (words && !talk_ready(&link, &files, settings, level))) {
 		hakios_say("s10_cp: start refused: nothing to watch it, no memory, or a block is not mapped\n");
 		if (settings != NULL) {
 			(void)memset_s(settings, CP_NV_BYTES, 0, CP_NV_BYTES);
@@ -549,6 +645,8 @@ start_modem(const struct cp_toc_entry *entry, unsigned n, unsigned level, uint8_
 	s.boot_size = cp_toc_find(entry, n, "BOOT")->size;
 	s.main_size = cp_toc_find(entry, n, "MAIN")->size;
 	clock_interval_to_deadline(words ? 35 + talk_ms(level) / 1000 : 15, NSEC_PER_SEC, &deadline);
+	cp_dog = watchdog;
+	cp_stays = level >= 10;
 	thread_call_enter_delayed(watchdog, deadline);
 	end = cp_start(&s);
 	hakios_say("s10_cp: start: the end: %s\n", cp_end_name(end));
@@ -616,13 +714,26 @@ cp_sysctl SYSCTL_HANDLER_ARGS
 {
 	int value = 0, changed = 0;
 	int error = sysctl_io_number(req, value, sizeof(value), &value, &changed);
+	uint32_t sleep = 0;
 	thread_t thread;
 
 	if (error != 0 || !changed) {
 		return error;
 	}
-	if (value < 1 || value > 9 || (uint32_t)value > cp_level) {
+	if (value < 0 || value > 10 || (uint32_t)value > cp_level) {
 		return ENOTSUP;
+	}
+	if (value == 0) {               /* within a second, once it talks */
+		__atomic_store_n(&cp_told_off, true, __ATOMIC_RELEASE);
+		return 0;
+	}
+	/*
+	 * shortcut: what the modem and this chip's own sleep do to each other is not known. Refused where iOS may sleep by itself;
+	 * to be lifted once the sleep's own code asks whether the modem is on
+	 */
+	if (value == 10 && PE_parse_boot_argn("syssleep", &sleep, sizeof(sleep)) && (sleep == 1 || sleep == 3)) {
+		hakios_say("s10_cp: refused: with syssleep=%u the phone could sleep with the modem on\n", sleep);
+		return EPERM;
 	}
 	if (__sync_lock_test_and_set(&cp_busy, true)) {
 		return EBUSY;
@@ -632,6 +743,7 @@ cp_sysctl SYSCTL_HANDLER_ARGS
 		__sync_lock_release(&cp_busy);
 		return EALREADY;
 	}
+	__atomic_store_n(&cp_told_off, false, __ATOMIC_RELEASE);
 	if (kernel_thread_start(s10_cp_thread, (void *)(uintptr_t)value, &thread) != KERN_SUCCESS) {
 		__sync_lock_release(&cp_busy);
 		return ENOMEM;
@@ -641,7 +753,7 @@ cp_sysctl SYSCTL_HANDLER_ARGS
 	return 0;
 }
 SYSCTL_PROC(_kern_hakios, OID_AUTO, cp, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, 0, 0, cp_sysctl, "I",
-    "1: look at the modem, read only (boot-arg s10_cp=1); 2: its firmware copied into its memory, not started (s10_cp=2); 3: the modem started, listened to and switched off (s10_cp=3); 4: the same past its boot code (s10_cp=4); 5: its settings read from EFS and checked, the modem not touched (s10_cp=5); 6: the modem started with them for 20 s: IT TRANSMITS (s10_cp=6); 7: for a minute, asked for SIM and registration (s10_cp=7); 8: for five minutes, and the SIM's PIN taken once from the app (s10_cp=8); 9: the same, and one mobile data connection asked for, at home only (s10_cp=9)");
+    "1: look at the modem, read only (boot-arg s10_cp=1); 2: its firmware copied into its memory, not started (s10_cp=2); 3: the modem started, listened to and switched off (s10_cp=3); 4: the same past its boot code (s10_cp=4); 5: its settings read from EFS and checked, the modem not touched (s10_cp=5); 6: the modem started with them for 20 s: IT TRANSMITS (s10_cp=6); 7: for a minute, asked for SIM and registration (s10_cp=7); 8: for five minutes, and the SIM's PIN taken once from the app (s10_cp=8); 9: the same, and one mobile data connection asked for, at home only, its packets carried by en1 (s10_cp=9); 10: the same without an end (s10_cp=10, without syssleep=1 or 3); 0: the modem is switched off, whichever was asked");
 
 /* What the app that asks for the PIN shows: cp_sim_state(); nothing of the PIN */
 static int
@@ -731,11 +843,12 @@ hakios_s10_cp_init(void)
 	 * kern.hakios.cp=6, in place of 3: started with them, INIT_END said, 20 s: IT TRANSMITS; 7 also, on kern.hakios.cp=7, in place
 	 * of 6: for a minute, asked for the SIM's state and the registration; 8 also, on kern.hakios.cp=8, in place of 7: for five minutes, and one PIN typed in the app SIM PIN is given to
 	 * the SIM if it asks for one and has 3 tries left; 9 also, on kern.hakios.cp=9, in place of 8: and, registered at home, one
-	 * mobile data connection asked for on the APN that kern.hakios.cp_apn was given; no packet is carried yet
+	 * mobile data connection asked for on the APN that kern.hakios.cp_apn was given, its packets carried by en1: what iOS sends
+	 * goes out; 10 also, on kern.hakios.cp=10, in place of 9: the same until kern.hakios.cp=0, refused with syssleep=1 or 3
 	 */
 	if (!PE_parse_boot_argn("s10_cp", &on, sizeof(on)) || on == 0 || b == NULL || b->name == NULL || strcmp(b->name, "beyond1lte") != 0) {
 		return;
 	}
 	cp_level = on;
-	hakios_say("s10_cp: s10_cp=%u: sysctl kern.hakios.cp=1 looks at the modem%s\n", on, on >= 3 ? ", 2 loads it, 3 STARTS it (4 and 6 to 9 too, if s10_cp is as high), 5 reads its settings" : on >= 2 ? ", 2 loads it, not started" : "");
+	hakios_say("s10_cp: s10_cp=%u: sysctl kern.hakios.cp=1 looks at the modem%s\n", on, on >= 3 ? ", 2 loads it, 3 STARTS it (4 and 6 to 10 too, if s10_cp is as high), 5 reads its settings" : on >= 2 ? ", 2 loads it, not started" : "");
 }

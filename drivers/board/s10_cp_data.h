@@ -7,6 +7,7 @@
  * are the Galaxy S20's, and so are the order and the connection's number, 2 (Jesvi, tools/cellular/live-modem.c, MIT).
  *
  * Asked once, and only at home: roaming can cost money. The APN is the owner's; it and the address are never logged.
+ * shortcut: a connection that the network ends is not asked for again; do so, further and further apart, once one has been held
  */
 #ifndef HAKIOS_S10_CP_DATA_H
 #define HAKIOS_S10_CP_DATA_H
@@ -99,14 +100,20 @@ cp_session_read(const struct cp_ipc *m, struct cp_session *s)
 }
 
 static void
-cp_data_told(uint32_t t, const struct cp_ipc *m)
+cp_data_told(struct cp_link *l, uint32_t t, const struct cp_ipc *m)
 {
-	if (m->group == 8 && m->index == 5 && m->n >= 3 && m->data[1] == 3) {   /* registered for data: 2 at home, 6 abroad */
+	if (cp_data.up && m->group == 0x0D && m->index == 0x10 && m->type == 3 && m->n >= 2 && m->data[0] == CP_DATA_CID && m->data[1] != 1 &&
+	    m->data[1] != 0x0A && m->data[1] != 0x0B) {     /* the library: every other state is "disconnected" */
+		cp_data.up = false;
+		cp_say("s10_cp: data: %u ms: the connection has ended\n", t);
+		cp_carry(l, NULL);
+	} else if (m->group == 8 && m->index == 5 && m->n >= 3 && m->data[1] == 3) {   /* registered for data: 2 at home, 6 abroad */
 		cp_data.home = m->data[2] == 2;
 	} else if (cp_session_read(m, &cp_data.session)) {
 		cp_data.up = true;
 		cp_say("s10_cp: data: %u ms: the network gave an IPv4 address (not shown) and %s name server, MTU %u\n", t,
 		    (cp_data.session.dns1[0] | cp_data.session.dns2[0]) != 0 ? "a" : "NO", cp_data.session.mtu);
+		cp_carry(l, &cp_data.session);
 	}
 }
 

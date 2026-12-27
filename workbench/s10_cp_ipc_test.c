@@ -173,6 +173,21 @@ cp_wait_ms(uint32_t ms)
 #include "../drivers/board/s10_cp_start.h"
 #include "../drivers/board/s10_cp_ipc.h"
 
+static uint32_t carries, seconds, stop_at;
+
+static void
+cp_carry(struct cp_link *link, const struct cp_session *s)
+{
+	carries += s != NULL && !link->carried;
+	link->carried = s != NULL;
+}
+
+static bool
+cp_go_on(void)
+{
+	return ++seconds != stop_at;
+}
+
 static struct cp_link l = { .otp = { 0x1234FFFF, 0xFFFFFBCD } };
 static struct cp_files files;
 
@@ -340,6 +355,77 @@ script_data(uint32_t t)
 			data_seen++;
 		}
 	}
+}
+
+/* packets, down by the engine and by both rings, and up; as the phone's own kernel reads and writes them */
+static uint8_t came[8][2048];
+static size_t came_n[8];
+static unsigned came_all;
+
+static void
+take_packet(uint8_t mux, const uint8_t *packet, size_t n)
+{
+	assert(mux == 1 && came_all < 8);
+	memcpy(came[came_all], packet, n);
+	came_n[came_all++] = n;
+}
+
+static void
+engine_puts(uint32_t i, uint32_t address, uint16_t length, uint8_t ch, uint8_t fill)
+{
+	uint8_t *d = spare + 0x100 + i * 24;
+
+	memcpy(d, &address, 4);
+	memcpy(d + 16, &length, 2);
+	d[18] = ch;
+	if (address >= 0x50100000 && address < 0x51100000 - 2048) {
+		memset(spare + address - 0x50000000, fill, length);
+	}
+}
+
+static void
+packets(void)
+{
+	struct seen urgent = find(10, 1), last = find(11, 1), up = find(10, 0);
+	uint8_t packet[1501];
+	uint32_t size;
+
+	/* from the engine's end over to its start: a good one, another connection's, one out of its memory, too long, another good one */
+	assert(cp_packets_in(&l, take_packet) == 0);
+	l.net.dropped = 0;              /* an earlier play's */
+	l.net.rear = 8190;
+	engine_puts(8190, 0x50100003, 1401, 11, 0x41);          /* at an odd place */
+	engine_puts(8191, 0x50100800, 100, 10, 0x42);
+	engine_puts(0, 0x50000100, 100, 11, 0);
+	engine_puts(1, 0x51100000, 100, 11, 0);
+	engine_puts(2, 0x50101000, 2049, 11, 0x43);
+	engine_puts(3, 0x50102000, 40, 11, 0x44);
+	cp_put(spare + 12, 4);
+	assert(cp_packets_in(&l, take_packet) == 6 && came_all == 2 && l.net.dropped == 4 && cp_get(spare + 16) == 4);
+	assert(came_n[0] == 1401 && came[0][0] == 0x41 && came[0][1400] == 0x41 && came_n[1] == 40 && came[1][39] == 0x44);
+	cp_put(spare + 12, 8192);       /* an index that is none */
+	assert(cp_packets_in(&l, take_packet) == 0);
+	cp_put(spare + 12, 4);
+
+	size = 60 | 11u << 16;
+	memset(ipc + word(urgent.addresses), 0x45, 60);
+	memcpy(ipc + urgent.sizes, &size, 4);
+	*urgent.wp = 1;
+	/* the last ring's buffer, where its own word says it is for the modem */
+	memset(spare + word(word(last.addresses)) + 0x4B200000u - 0x50000000u, 0x46, 60);
+	memcpy(ipc + last.sizes, &size, 4);
+	*last.wp = 1;
+	assert(cp_packets_in(&l, take_packet) == 2 && came_all == 4 && came[2][59] == 0x45 && came[3][59] == 0x46);
+	assert(*urgent.rp == 1 && *last.rp == 0 && cp_packets_in(&l, take_packet) == 0);
+
+	/* up: as it is, no header, with its length and its connection's channel; 255 without the modem reading, then no more */
+	memset(packet, 0x47, sizeof(packet));
+	assert(cp_packet_out(&l, packet, 1500) && word(up.sizes) == (1500 | 11u << 16) && *up.wp == 1 && box[0] == 0x81);
+	assert(memcmp(ipc + word(up.addresses), packet, 1500) == 0 && !cp_packet_out(&l, packet, 0) && !cp_packet_out(&l, packet, 2049));
+	for (unsigned i = 1; i < 255; i++) {
+		assert(cp_packet_out(&l, packet, 21));
+	}
+	assert(!cp_packet_out(&l, packet, 21) && l.net.out == 255 && l.net.full == 3);
 }
 
 static void
@@ -522,6 +608,23 @@ main(void)
 	}
 	assert(memcmp(&cp_data.session, "\x0A\x14\x1E\x28\x09\x09\x09\x09\0\0\0\0\x78\x05", 14) == 0);
 	assert(strstr(lines, "IPv4 address (not shown) and a name server, MTU 1400\n") != NULL && strstr(lines, "internet.test") == NULL);
+	assert(carries == 1 && !l.carried);
+	packets();
+	/* the connection's end */
+	assert(cp_data.up);
+	cp_data_told(&l, 1, &(struct cp_ipc){ 0x0D, 0x10, 3, 3, (const uint8_t *)"\2\1\0" });
+	assert(cp_data.up);
+	cp_data_told(&l, 1, &(struct cp_ipc){ 0x0D, 0x10, 3, 3, (const uint8_t *)"\2\3\0" });
+	assert(!cp_data.up && strstr(lines, "the connection has ended") != NULL);
+
+	/* it stays on until it is told: here at the 400th second, in fewer looks */
+	memset(ipc, 0, 0x300000);
+	data_seen = 0, cp_data.asked = cp_data.home = false;
+	lines[0] = 0;
+	tells = now = seconds = 0, stop_at = 400;
+	assert(cp_talk(&l, &files, UINT32_MAX, CP_STAY, &state) && state == TALK_ON && !l.carried && carries == 2);
+	assert(seconds == 400 && now < 41000 && strstr(lines, "told to stop") != NULL);
+	stop_at = 0;
 	data_play = false;
 
 	/* a modem that reads nothing: 15 frames, then no more, and no hang */

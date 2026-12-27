@@ -204,7 +204,8 @@ script_asked(uint32_t t)
 	static const uint8_t power_up[] = { 8, 0, 1, 0, 1, 1, 3, 0xAD }, sim[] = { 9, 0, 2, 0, 5, 1, 3, 0x82, 0 };
 	/* its last bytes would be the place */
 	static const uint8_t place[] = { 19, 0, 3, 0, 8, 5, 3, 4, 3, 2, 0, 0xCA, 0xFE, 0xCA, 0xFE, 0xCA, 0xFE, 0xCA, 0xFE };
-	static const uint8_t questions[3][9] = { { 7, 0, 1, 0, 5, 1, 2 }, { 9, 0, 2, 0, 8, 5, 2, 0xFF, 2 }, { 9, 0, 3, 0, 8, 5, 2, 0xFF, 3 } };
+	static const uint8_t questions[4][16] = { { 7, 0, 1, 0, 5, 1, 2 }, { 16, 0, 1, 0, 5, 8, 2, 1, 3 },
+		{ 9, 0, 2, 0, 8, 5, 2, 0xFF, 2 }, { 9, 0, 3, 0, 8, 5, 2, 0xFF, 3 } };
 
 	if (t == 5 || t == 10) {
 		modem_says(t == 5 ? 0xC1 : 0xC8);
@@ -216,12 +217,82 @@ script_asked(uint32_t t)
 		struct seen r = find(235, 0);
 
 		for (; *r.rp != *r.wp; *r.rp = (uint16_t)((*r.rp + 1u) % r.count), asked++) {
-			const uint8_t *f = ipc + word(r.addresses + *r.rp * 4u), *q = questions[asked % 3];
+			const uint8_t *f = ipc + word(r.addresses + *r.rp * 4u), *q = questions[asked % 4];
 
 			assert(t > 10000 && f[1] == 235 && f[2] == q[0] + 4 && f[4] == q[0] && f[6] == asked + 1 && f[7] == 0);
 			assert(memcmp(f + 8, q + 4, q[0] - 4u) == 0);
 		}
 	}
+}
+
+/* the starts with a PIN: a SIM that says its state, its key and its tries, a modem that reads, and an owner who types */
+static bool pin_play, silent;           /* silent: the modem stops saying the tries after its first answer */
+static uint8_t sim_key, sim_tries, typed[8];
+static uint32_t typed_n, typed_at, pins, spare_try, took_wrong;
+
+static void
+script_pin(uint32_t t)
+{
+	static const uint8_t power_up[] = { 8, 0, 1, 0, 1, 1, 3, 0xAD };
+	const uint8_t state[] = { 9, 0, 2, 0, 5, 1, 2, 3, sim_key }, lock[] = { 11, 0, 2, 0, 5, 8, 2, 1, 3, sim_key, sim_tries };
+	static uint32_t told_tries;
+	bool good;
+
+	if (t == 5 || t == 10) {
+		told_tries = 0;
+		modem_says(t == 5 ? 0xC1 : 0xC8);
+	} else if (t == 100) {
+		say(235, 0xF8, power_up, sizeof(power_up), sizeof(power_up) + 4);
+	} else if (t > 100) {
+		struct seen r = find(235, 0);
+
+		for (; *r.rp != *r.wp; *r.rp = (uint16_t)((*r.rp + 1u) % r.count)) {
+			const uint8_t *f = ipc + word(r.addresses + *r.rp * 4u);
+
+			if (f[8] == 5 && f[9] == 1 && f[10] == 3) {
+				/* {0x1A, 0, number, 0, 5, 1, 3, PIN1, its length, 0, 8 digits, 8 zeros} */
+				assert(f[2] == 0x1E && f[4] == 0x1A && f[5] == 0 && f[7] == 0 && f[11] == 3 && f[12] == 6 && f[13] == 0);
+				assert(memcmp(f + 14, "907856\0\0\0\0\0\0\0\0\0", 16) == 0);
+				pins++;
+			} else if (f[8] == 5 && f[9] == 1) {
+				say(235, 0xF8, state, sizeof(state), sizeof(state) + 4);
+			} else if (f[8] == 5 && f[9] == 8 && !(silent && told_tries++ > 0)) {
+				say(235, 0xF8, lock, sizeof(lock), sizeof(lock) + 4);
+			}
+		}
+	}
+	if (t == typed_at) {
+		assert(cp_pin_take((const uint8_t *)"12a4", 4, &good) == (cp_sim.door == DOOR_OPEN) && !good);
+		assert(!cp_pin_take((const uint8_t *)"123", 3, &good) || !good);
+		took_wrong += cp_pin_take(typed, typed_n, &good) && good;
+	} else if (t > typed_at && t % 1000 == 0) {
+		spare_try += cp_pin_take(typed, typed_n, &good);
+	}
+}
+
+/* one start with a PIN typed at a time: how many reached the SIM */
+static uint32_t
+pin_start(uint8_t key, uint8_t tries, bool quiet, uint32_t at)
+{
+	enum cp_talk state;
+
+	memset(ipc, 0, 0x300000);
+	cp_sim = (struct cp_sim){ .lock = 0xFF };
+	sim_key = key, sim_tries = tries, silent = quiet, typed_at = at;
+	memcpy(typed, "907856", typed_n = 6);
+	lines[0] = 0;
+	tells = now = pins = spare_try = took_wrong = 0;
+	pin_play = true;
+	assert(cp_talk(&l, &files, 40000, CP_PIN, &state) && state == TALK_ON);
+	pin_play = false;
+	cp_pin_end(&l);
+	/* neither the ring, nor what the sysctl left, nor the log has it */
+	for (uint32_t i = 0; i + 6 <= 0x300000; i++) {
+		assert(memcmp(ipc + i, "907856", 6) != 0);
+	}
+	assert(cp_sim.count == 0 && memcmp(cp_sim.digits, "\0\0\0\0\0\0\0", 8) == 0 && strstr(lines, "9078") == NULL);
+	assert(!cp_pin_take(typed, typed_n, &(bool){ false }) && took_wrong == pins && spare_try == 0);
+	return pins;
 }
 
 static void
@@ -238,6 +309,10 @@ script(uint32_t t)
 		} else if (t >= 6 && (t - 6) % 86 == 0) {
 			modem_says(0xC8);
 		}
+		return;
+	}
+	if (pin_play) {
+		script_pin(t);
 		return;
 	}
 	if (asking) {
@@ -367,14 +442,21 @@ main(void)
 	assert(cp_talk(&l, &files, 10000, CP_END, &state) && state == TALK_UP && tells == 6 && told[1] == 0xC2 && told[5] == 0xC2 && now < 500);
 	repeating = false;
 
-	/* a start with questions: none before PWR_UP, then three every 10 s; of the answers, only what names nobody */
+	/* a start with questions: none before PWR_UP, then four every 10 s; of the answers, only what names nobody */
 	memset(ipc, 0, 0x300000);
 	asking = true;
 	lines[0] = 0;
 	tells = now = 0;
-	assert(cp_talk(&l, &files, 25000, CP_ASK, &state) && state == TALK_ON && asked == 6);
+	assert(cp_talk(&l, &files, 25000, CP_ASK, &state) && state == TALK_ON && asked == 8 && cp_sim.door == DOOR_SHUT);
 	assert(strstr(lines, "registration 08 05 type 3, 12 bytes 04 03 02\n") != NULL && strstr(lines, "SIM state 05 01 type 3, 2 bytes 82 00\n") != NULL);
 	asking = false;
+
+	/* a PIN: once, and only to a SIM that asks for it and has just said that it has 3 tries */
+	assert(pin_start(1, 3, false, 12000) == 1 && strstr(lines, "SIM lock, tries left last 05 08 type 2, 4 bytes 01 03 01 03\n") != NULL);
+	assert(strstr(lines, "PIN: sent, once") != NULL && cp_sim_state() == (4u << 24 | 3u << 16 | 3u << 8 | 1));
+	assert(pin_start(1, 2, false, 12000) == 0 && strstr(lines, "PIN: ") == NULL);
+	assert(pin_start(2, 10, false, 12000) == 0 && strstr(lines, "PIN: ") == NULL);  /* it wants its PUK */
+	assert(pin_start(1, 3, true, 25000) == 0 && strstr(lines, "PIN: not taken any more") != NULL);
 
 	/* a modem that reads nothing: 15 frames, then no more, and no hang */
 	files_wait = true;

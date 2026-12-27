@@ -21,7 +21,9 @@
  *                sum checked, and forgotten (s10_cp_efs.h). They hold the calibration and the IMEI: nothing of them is said
  *   6            also, on kern.hakios.cp=6, in place of 3 and 4: with those settings, INIT_END said and the modem listened to
  *                for 20 s. IT TRANSMITS as it does under Android, if it does as the Galaxy S20's. Nothing is asked of it
- *   7            also, on kern.hakios.cp=7, in place of 6: for a minute, and asked for the SIM's state and its registration
+ *   7            also, on kern.hakios.cp=7, in place of 6: for a minute, and asked for the SIM's state, its PIN's tries and its registration
+ *   8            also, on kern.hakios.cp=8, in place of 7: for five minutes, and one PIN, typed by the owner in our app SIM PIN
+ *                (userland/sim-pin), given to the SIM when it asks for one and has 3 tries left (s10_cp_sim.h)
  *
  * Without 3 no register is written, no secure call made and the modem not started. No partition is ever written: what the modem
  * writes in its settings is kept in memory and lost. Without 5 EFS is not opened; SEC_EFS and CPEFS never are.
@@ -40,6 +42,7 @@
 #include <sys/board/input.h>
 #include <sys/errno.h>
 #include <sys/sysctl.h>
+#include <sys/ubc.h>
 #include <sys/systm.h>
 #include "kernel.h"
 #include "board.h"
@@ -480,6 +483,7 @@ talk_ready(struct cp_link **link, struct cp_files *files, uint8_t *settings)
 static void
 talk_done(struct cp_link *l, struct cp_files *files)
 {
+	cp_pin_end(l);
 	/* what it read and wrote names the phone */
 	(void)memset_s(l, sizeof(*l), 0, sizeof(*l));
 	(void)memset_s(files->nv, CP_NV_BYTES, 0, CP_NV_BYTES);
@@ -495,7 +499,7 @@ talk_done(struct cp_link *l, struct cp_files *files)
 static uint32_t
 talk_ms(unsigned level)
 {
-	return level >= 7 ? 60000 : level == 6 ? 20000 : level == 4 ? 10000 : 0;
+	return level >= 8 ? 300000 : level == 7 ? 60000 : level == 6 ? 20000 : level == 4 ? 10000 : 0;
 }
 
 static void
@@ -510,7 +514,7 @@ talk(struct cp_link *l, struct cp_files *files, unsigned level)
 		return;
 	}
 	/* INIT_END only with the phone's own settings (s10_cp_thread): without calibration nobody knows how it transmits */
-	alive = cp_talk(l, files, talk_ms(level), level >= 7 ? CP_ASK : level == 6 ? CP_END : CP_HOLD, &state);
+	alive = cp_talk(l, files, talk_ms(level), level >= 8 ? CP_PIN : level == 7 ? CP_ASK : level == 6 ? CP_END : CP_HOLD, &state);
 	cp_look("after the talk");
 	hakios_say("s10_cp: talk: the end: %s%s; %u frames, %u refused; settings read %u, written %u, failed %u\n", how_far[state],
 	    alive ? "" : ", it says that it CRASHED", l->frames, l->refused, files->reads, files->writes, files->failed);
@@ -615,7 +619,7 @@ cp_sysctl SYSCTL_HANDLER_ARGS
 	if (error != 0 || !changed) {
 		return error;
 	}
-	if (value < 1 || value > 7 || (uint32_t)value > cp_level) {
+	if (value < 1 || value > 8 || (uint32_t)value > cp_level) {
 		return ENOTSUP;
 	}
 	if (__sync_lock_test_and_set(&cp_busy, true)) {
@@ -635,7 +639,50 @@ cp_sysctl SYSCTL_HANDLER_ARGS
 	return 0;
 }
 SYSCTL_PROC(_kern_hakios, OID_AUTO, cp, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, 0, 0, cp_sysctl, "I",
-    "1: look at the modem, read only (boot-arg s10_cp=1); 2: its firmware copied into its memory, not started (s10_cp=2); 3: the modem started, listened to and switched off (s10_cp=3); 4: the same past its boot code (s10_cp=4); 5: its settings read from EFS and checked, the modem not touched (s10_cp=5); 6: the modem started with them for 20 s: IT TRANSMITS (s10_cp=6); 7: for a minute, asked for SIM and registration (s10_cp=7)");
+    "1: look at the modem, read only (boot-arg s10_cp=1); 2: its firmware copied into its memory, not started (s10_cp=2); 3: the modem started, listened to and switched off (s10_cp=3); 4: the same past its boot code (s10_cp=4); 5: its settings read from EFS and checked, the modem not touched (s10_cp=5); 6: the modem started with them for 20 s: IT TRANSMITS (s10_cp=6); 7: for a minute, asked for SIM and registration (s10_cp=7); 8: for five minutes, and the SIM's PIN taken once from the app (s10_cp=8)");
+
+/* What the app that asks for the PIN shows: cp_sim_state(); nothing of the PIN */
+static int
+cp_sim_sysctl SYSCTL_HANDLER_ARGS
+{
+	uint32_t state = cp_sim_state();
+
+#pragma unused(oidp, arg1, arg2)
+	return SYSCTL_OUT(req, &state, sizeof(state));
+}
+SYSCTL_PROC(_kern_hakios, OID_AUTO, cp_sim, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_ANYBODY, NULL, 0, cp_sim_sysctl, "IU",
+    "s10_cp=8: PIN door (1 open, 3 taken, 4 used) << 24 | tries left << 16 | the SIM's state << 8 | its key");
+
+/*
+ * The SIM's PIN, its digits, from the owner's fingers through the app's one call: written, never read. Open only while the SIM
+ * asks for it (s10_cp_sim.h), and only to that app, so that no other program can use up the try.
+ */
+static int
+cp_pin_sysctl SYSCTL_HANDLER_ARGS
+{
+	uint8_t digits[8];
+	const char *who = cs_identity_get(current_proc());
+	const uint32_t n = (uint32_t)req->newlen;
+	bool good, taken;
+	int error;
+
+#pragma unused(oidp, arg1, arg2)
+	if (req->oldptr != USER_ADDR_NULL || req->newptr == USER_ADDR_NULL || who == NULL || strcmp(who, "dev.hakios.simpin") != 0) {
+		return EPERM;
+	}
+	if (req->newlen < 4 || req->newlen > sizeof(digits)) {
+		return EINVAL;
+	}
+	error = SYSCTL_IN(req, digits, n);
+	if (error == 0) {
+		taken = cp_pin_take(digits, n, &good);
+		error = !taken ? ENOENT : !good ? EINVAL : 0;
+	}
+	cp_wipe(digits, sizeof(digits));
+	return error;
+}
+SYSCTL_PROC(_kern_hakios, OID_AUTO, cp_pin, CTLTYPE_OPAQUE | CTLFLAG_WR | CTLFLAG_LOCKED | CTLFLAG_ANYBODY, NULL, 0, cp_pin_sysctl, "S",
+    "s10_cp=8: the SIM's PIN, once, from the app dev.hakios.simpin; never read back");
 
 void
 hakios_s10_cp_init(void)
@@ -651,11 +698,12 @@ hakios_s10_cp_init(void)
 	 * kern.hakios.cp=4, in place of 3: past its boot code, up to INIT_END, which is not said, half a minute at most;
 	 * 5 also, on kern.hakios.cp=5: its settings read from EFS (read only) and checked, the modem not touched; 6 also, on
 	 * kern.hakios.cp=6, in place of 3: started with them, INIT_END said, 20 s: IT TRANSMITS; 7 also, on kern.hakios.cp=7, in place
-	 * of 6: for a minute, asked for the SIM's state and the registration
+	 * of 6: for a minute, asked for the SIM's state and the registration; 8 also, on kern.hakios.cp=8, in place of 7: for five minutes, and one PIN typed in the app SIM PIN is given to
+	 * the SIM if it asks for one and has 3 tries left
 	 */
 	if (!PE_parse_boot_argn("s10_cp", &on, sizeof(on)) || on == 0 || b == NULL || b->name == NULL || strcmp(b->name, "beyond1lte") != 0) {
 		return;
 	}
 	cp_level = on;
-	hakios_say("s10_cp: s10_cp=%u: sysctl kern.hakios.cp=1 looks at the modem%s\n", on, on >= 3 ? ", 2 loads it, 3 STARTS it (4, 6 and 7 too, if s10_cp is as high), 5 reads its settings" : on >= 2 ? ", 2 loads it, not started" : "");
+	hakios_say("s10_cp: s10_cp=%u: sysctl kern.hakios.cp=1 looks at the modem%s\n", on, on >= 3 ? ", 2 loads it, 3 STARTS it (4, 6, 7 and 8 too, if s10_cp is as high), 5 reads its settings" : on >= 2 ? ", 2 loads it, not started" : "");
 }

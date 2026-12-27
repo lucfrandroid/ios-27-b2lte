@@ -194,7 +194,7 @@ request(uint8_t *q, uint8_t command, uint32_t at, uint32_t bytes, const uint8_t 
 
 static uint8_t settings[40000];
 
-static bool asking;
+static bool asking, repeating;
 static uint32_t asked;
 
 /* the third start: a modem that comes on, and is asked */
@@ -232,6 +232,14 @@ script(uint32_t t)
 	static const uint8_t message[] = { 11, 0, 1, 0, 0x0A, 2, 2, 'S', 'E', 'C', 'R' };
 	uint32_t n = 0;
 
+	if (repeating) {                /* as on the phone, boot-hw75: PHONE_START 1 ms after the rings, then every 86 */
+		if (t == 5) {
+			modem_says(0xC1);
+		} else if (t >= 6 && (t - 6) % 86 == 0) {
+			modem_says(0xC8);
+		}
+		return;
+	}
 	if (asking) {
 		script_asked(t);
 		return;
@@ -345,6 +353,19 @@ main(void)
 	assert(memcmp(ipc + 40, "CT0\0\4\0\0\0CL0\0\0\0\0\0CL1\0\0\0\0\0MIF\0\0\0\0\0INT\0\0\0\0\0", 40) == 0);
 	assert(word(0x7F8) == 0xEDAC && word(0x7FC) == 0x0BCD1234);
 	assert(strstr(lines, "SECR") == NULL && strstr(lines, "FLL") == NULL && strstr(lines, "its own log") == NULL);
+
+	/* a modem that repeats PHONE_START: held, one line and a count; else INIT_END 5 times, then the end, not the whole time */
+	repeating = true;
+	memset(ipc, 0, 0x300000);
+	lines[0] = 0;
+	tells = now = 0;
+	assert(cp_talk(&l, &files, 1000, CP_HOLD, &state) && state == TALK_UP && tells == 1);
+	assert(strstr(strstr(lines, ": c8 (PHONE_START)\n") + 1, ": c8 (PHONE_START)\n") == NULL);
+	assert(strstr(lines, "c8 (PHONE_START) said 11 times more\n") != NULL);
+	memset(ipc, 0, 0x300000);
+	tells = now = 0;
+	assert(cp_talk(&l, &files, 10000, CP_END, &state) && state == TALK_UP && tells == 6 && told[1] == 0xC2 && told[5] == 0xC2 && now < 500);
+	repeating = false;
 
 	/* a start with questions: none before PWR_UP, then three every 10 s; of the answers, only what names nobody */
 	memset(ipc, 0, 0x300000);

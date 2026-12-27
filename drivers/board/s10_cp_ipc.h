@@ -420,10 +420,21 @@ cp_told(uint32_t t, const struct cp_ipc *m)
 enum cp_talk { TALK_NOTHING, TALK_RINGS, TALK_UP, TALK_ON };
 enum cp_much { CP_HOLD, CP_END, CP_ASK };
 
+#define CP_ENDS         5u              /* LOS cmd_phone_start_handler(): INIT_END, then again for 4 more */
+
+static void
+cp_said_again(uint32_t message, uint32_t times)
+{
+	if (times != 0) {
+		cp_say("s10_cp: talk: %x (%s) said %u times more\n", message, cp_message_name(message), times);
+	}
+}
+
 static bool
 cp_talk(struct cp_link *l, struct cp_files *files, uint32_t ms, enum cp_much much, enum cp_talk *state)
 {
-	uint32_t asked = 0;
+	uint32_t asked = 0, ends = 0, last = 0, same = 0;
+	bool alive = true;
 
 	*state = TALK_NOTHING;
 	for (uint32_t t = 0; t < ms && !cp_given_up(); t++, cp_wait_ms(1)) {
@@ -432,17 +443,23 @@ cp_talk(struct cp_link *l, struct cp_files *files, uint32_t ms, enum cp_much muc
 
 			cp_wr(CP_BOX, BOX_CLEAR, 1u << 16);
 			message = cp_rd(CP_BOX, BOX_WORD(1)) & 0xFF;
-			if ((message & 0xC0) == 0xC0) {
+			if ((message & 0xC0) == 0xC0 && message == last) {
+				same++;
+			} else if ((message & 0xC0) == 0xC0) {
+				cp_said_again(last, same);
+				last = message;
+				same = 0;
 				cp_say("s10_cp: talk: %u ms: %x (%s)\n", t, message, cp_message_name(message));
 			}
 			if (message == 0xC7 || message == 0xC9) {
-				return false;
+				alive = false;
+				break;
 			}
 			if (message == 0xC1) {                          /* cmd_init_start_handler() */
 				*state = TALK_NOTHING;
 				cp_packets_make(l);
 				if (!cp_rings_make(l)) {
-					return true;
+					break;
 				}
 				files->have = 0;
 				*state = TALK_RINGS;
@@ -458,8 +475,18 @@ cp_talk(struct cp_link *l, struct cp_files *files, uint32_t ms, enum cp_much muc
 					cp_set_word(l->ipc + 4, 1);
 				}
 				*state = *state == TALK_ON ? TALK_ON : TALK_UP;
+				/*
+				 * It says so every 86 ms until INIT_END comes (boot-hw75). Said again to it 4 times, as Samsung's handler
+				 * does; a modem that still repeats does not take it, and is stopped
+				 */
+				if (much != CP_HOLD && ends == CP_ENDS) {
+					cp_say("s10_cp: talk: %u ms: INIT_END said %u times and not taken\n", t, ends);
+					break;
+				}
 				if (much != CP_HOLD) {
-					cp_before_end(l);
+					if (ends++ == 0) {
+						cp_before_end(l);
+					}
 					cp_tell(0xC2);
 				}
 			}
@@ -498,7 +525,8 @@ cp_talk(struct cp_link *l, struct cp_files *files, uint32_t ms, enum cp_much muc
 			}
 		}
 	}
-	return true;
+	cp_said_again(last, same);
+	return alive;
 }
 
 #endif /* HAKIOS_S10_CP_IPC_H */

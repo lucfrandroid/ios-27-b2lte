@@ -3,8 +3,8 @@
 Steps 1 and 2a (`s10_cp=1`, read only; `s10_cp=2`, the firmware copied into the modem's memory) have run on the phone (boot-hw61,
 boot-hw63). Step 2b (`s10_cp=3`, the first start) has run once, on boot-hw64: **the modem's
 boot code runs, and the modem switches off again**. Step 2c (`s10_cp=4`, past its boot code) ran on
-boot-hw69 with a mistake of ours, then corrected on boot-hw72: **the modem does not read the first
-boot word**, because we never told it to go on. Corrected; the correction has **not** run.
+boot-hw69 and boot-hw72 with mistakes of ours, then right on boot-hw75: **the modem's main program runs, says INIT_START and
+PHONE_START, and waits for INIT_END**, which we hold back. It switches off again.
 
 Sources: **LOS** LineageOS android_kernel_samsung_exynos9820, `drivers/misc/modem_v1`, `mcu_ipc`, `cal-if` (GPL-2.0: facts
 only, no code); **DT** the phone's own device tree; **LOG** the phone's own kernel log under Samsung's kernel; **S20** Jesvi's
@@ -127,7 +127,7 @@ ranges in the firmware's map are apart from ours: 0xF0000000 to 0xFD900000 with 
 Not settled by the source:
 - The phone's revision: Samsung reads GPIOs; here it is what S-Boot told Android on this phone (26).
 
-## Step 2c: `s10_cp=4`, past its boot code (boot-hw69, boot-hw72: no answer)
+## Step 2c: `s10_cp=4`, past its boot code (done on boot-hw75)
 
 **First run: no answer to 0x900D, by our own mistake.** The word was put in the wrong place. The older rings have two layouts in
 Samsung's source; the one used here needs `CONFIG_MODEM_IF_LEGACY_QOS`, which this phone's kernels do not have:
@@ -162,7 +162,12 @@ Samsung's kernel sets that bit in the ioctl DL_START, right after `shmem_start_d
 registers, values and their order are the same as ours there; it differs in the power and the mode 2 request, which it makes before the
 sections are written. BOOT does not care; whether MAIN does is not known.
 
-**What the next run shows:** MAIN runs for the first time. The log has what BOOT printed, then the two answers.
+**Third run, boot-hw75, with that bit: it works.** 0xA00D and 0xAF00 at once, then MAIN: INIT_START 660 ms later, PHONE_START 1 ms after our
+rings, then again every 86 ms for as long as we held INIT_END back (about 10 s). With blank settings; no file asked for, no message.
+
+PHONE_START is that wait: Samsung's handler (machine code of this phone's kernel) empties the older rings at the first one only,
+says INIT_END at once if RIL has opened its two channels, else when it does, and says it again to at most 4 more. `s10_cp=6` does the
+same, then stops a modem that still repeats. The settings are in the modem's memory before EL3's check, long before INIT_START.
 
 Read in this phone's own `cbd` (from its VENDOR, build of 2021-12-31): facts only, nothing copied. It knows several modems and
 none by the name "S5000". The path taken here is its "ss310" one, over shared memory: this phone's `init.baseband.rc` starts
@@ -256,7 +261,7 @@ Working time of an agent and the owner's tests, if nothing blocks. These are gue
 | --- | --- | --- | --- | --- |
 | A. `s10_cp=3`, the first start | log lines: runs, stops | no | should not, could | **done** |
 | B. `cbd` and `libsec-ril.so` copied, read | nothing | no | no | **done** |
-| C. `s10_cp=4`: the boot words; its message INIT_START | a log line | no | should not, could | written, to be tested |
+| C. `s10_cp=4`: the boot words; its message INIT_START | a log line | no | should not, could | **done** |
 | D. `s10_cp=5`, `6`: settings given from RAM, files server, rings; INIT_END | its version, "no SIM" | no | **yes, from here on**: the S20's did by itself | written, to be tested. **Needs the owner's yes for `nv_data.bin`** |
 | E. `s10_cp=7`: SIM and registration | the operator is found | **yes** | yes | written, to be tested |
 | F. One text received | the text, in a small tool | yes | yes | 1 day if the operator delivers it this way; else later, over IMS |

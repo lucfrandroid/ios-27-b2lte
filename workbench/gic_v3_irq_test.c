@@ -91,8 +91,9 @@ written_at_all(const char *name)
 
 static int this_cpu = 1, boot_cpu_id;
 #define cpu_number()                            this_cpu
-static struct { uint64_t cpu_decrementer; uint32_t cpu_phys_id; } cpu_data;
-#define getCpuDatap()                           (&cpu_data)
+static struct { uint64_t cpu_decrementer; uint32_t cpu_phys_id; } cpu_data[MAX_CPUS];
+#define cpu_datap(cpu)                          (&cpu_data[cpu])
+#define getCpuDatap()                           cpu_datap(this_cpu)
 static unsigned timer_ticks, signals, stops;
 static void rtclock_intr(int user) { (void)user; timer_ticks++; }
 static void cpu_signal_handler(void) { signals++; }
@@ -372,6 +373,33 @@ v2_lends_to_the_boot_core(void)
 	CHECK(gic_spi[0].home == 0, "given back");
 }
 
+/*
+ * GICv2: the boot processor sets itself up before it is registered, its phys_id still 0. The signal sent by the phys_id it
+ * gets then has to reach it: without its first one it never takes any (SIGPdisabled), and the S10's first sleep panicked
+ * in ml_cpu_down() on that.
+ */
+static void
+v2_signals_the_boot_core(void)
+{
+	static uint8_t distributor[0x1000] __attribute__((aligned(16))), interface[0x2000] __attribute__((aligned(16)));
+	uint32_t sent;
+
+	gic_v2 = true;
+	gicd_base = (vm_offset_t)distributor;
+	gicc_base = (vm_offset_t)interface;
+	this_cpu = 0;
+	distributor[GICD_ITARGETSR(0)] = 0x80;
+	gic_v2_cpu_init(0);
+	cpu_data[0].cpu_phys_id = 0x700;
+	cpu_data[1].cpu_phys_id = 0x100;
+	gic_v3_irq_signal(0x100);
+	memcpy(&sent, distributor + GICD_SGIR, sizeof(sent));
+	CHECK(sent == 0, "a core not up yet was signalled: 0x%x", sent);
+	gic_v3_irq_signal(0x700);
+	memcpy(&sent, distributor + GICD_SGIR, sizeof(sent));
+	CHECK(sent == (0x80u << 16 | GIC_SGI_SIGNAL), "0x%x", sent);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -379,7 +407,7 @@ main(int argc, char **argv)
 		{ "espi_ended", espi_ended }, { "lpi_ended", lpi_ended }, { "special_not_ended", special_not_ended },
 		{ "restart_after_shutdown", restart_after_shutdown }, { "bad_stride_refused", bad_stride_refused },
 		{ "stride_past_the_end", stride_past_the_end }, { "distributor_too_small", distributor_too_small },
-		{ "v2_lends_to_the_boot_core", v2_lends_to_the_boot_core },
+		{ "v2_lends_to_the_boot_core", v2_lends_to_the_boot_core }, { "v2_signals_the_boot_core", v2_signals_the_boot_core },
 	};
 
 	if (argc < 2) {

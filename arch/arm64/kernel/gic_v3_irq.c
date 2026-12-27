@@ -105,7 +105,6 @@ static vm_offset_t gicd_base, gicr_base;
 static bool gic_v2;
 static vm_offset_t gicc_base;
 static uint8_t gic_v2_target[MAX_CPUS];
-static uint32_t gic_v2_phys[MAX_CPUS];
 #define GICD_TYPER              0x0004  /* [4:0] ITLinesNumber: SPIs up to 32 * (N + 1) - 1 */
 #define GICD_TYPER_ESPI         (1u << 8)   /* extended SPIs, up to 32 * (ESPI_range [31:27] + 1) + 4095 */
 static uint32_t gic_intid_most = 1019;  /* the last INTID the distributor has, from GICD_TYPER */
@@ -221,9 +220,12 @@ gic_send_sgi(uint32_t phys_id, uint32_t sgi)
 	uint64_t aff0 = phys_id & 0xff, aff1 = (phys_id >> 8) & 0xff, aff2 = (phys_id >> 16) & 0xff;
 
 	if (gic_v2) {
-		/* the processor that set itself up with that phys_id: its bit in the distributor's target list */
+		/*
+		 * The processor of that phys_id, if it has set itself up: its bit in the distributor's target list. Asked of its
+		 * cpu_data each time: the boot processor sets itself up before ml_processor_register() gives it its phys_id.
+		 */
 		for (unsigned i = 0; i < MAX_CPUS; i++) {
-			if (gic_v2_target[i] != 0 && gic_v2_phys[i] == phys_id) {
+			if (gic_v2_target[i] != 0 && cpu_datap((int)i)->cpu_phys_id == phys_id) {
 				__builtin_arm_dsb(DSB_ISHST);
 				gic_write32(gicd_base + GICD_SGIR, (uint32_t)gic_v2_target[i] << 16 | sgi);
 				return;
@@ -701,7 +703,6 @@ gic_v2_cpu_init(int cpu)
 		panic("gic: v2, cpu %d: the distributor gives no single target bit (0x%x)", cpu, target);
 	}
 	gic_v2_target[cpu] = (uint8_t)target;
-	gic_v2_phys[cpu] = getCpuDatap()->cpu_phys_id;   /* (what cpu_signal() and psci_smp.c name it by) */
 	for (unsigned i = 0; i < GIC_SPI_MOST; i++) {
 		if (gic_spi[i].intid != 0 && gic_spi[i].home == target) {
 			*(volatile uint8_t *)(gicd_base + GICD_ITARGETSR(gic_spi[i].intid)) = (uint8_t)target;

@@ -57,6 +57,20 @@
   which core 0 runs from), the loader's watch (the heartbeat goes on in the sleep), the clock (it stands still for every
   processor), the root domain's watchdog (stopped before the last core, 35 s anew from the wake).
 
+## What boot-hw69 showed (the same): the panic's text
+
+- [M] The volume committed in 7743 ms (170588 KB in 4159 writes), then "cpu 6 to go" and `ml_cpu_down: cpu_signal of cpu 0
+  failure 5`. The first processor to go hands its timers to the boot processor, cpu 0, which took no signals.
+- The cause, by the code: a processor takes signals once it has handled its first, which it sends itself. On a GICv2 the
+  driver looked the addressee up by the `cpu_phys_id` noted when that processor set its interrupts up. The boot processor
+  does so before `ml_processor_register()` gives it one, so 0 was noted and every signal to it was dropped without a word,
+  the first included. The GICv3 has no such list, which is why the other phone slept. [M] In the panic's dump cpu 0 alone
+  has no registers: it did not take that signal either.
+- The driver asks `cpu_data` at each signal now (`gic_v3_irq.c`; the scenario `v2_signals_the_boot_core` fails without it).
+- By the code this held from every boot, not only in the sleep: cpu 0 never went into WFI when idle (`cpu_idle()`), and took
+  no cross-call. **Not measured: what the fix changes awake** (heat, battery, speed).
+- hw64's panic may be the same one: not known. The cores' way off and back has still never run on this phone.
+
 ## Before that
 
 The generic part (`arch/arm64/kernel/psci_smp.c`) slept seven times in a row on

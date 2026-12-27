@@ -29,6 +29,9 @@
  *   10           also, on kern.hakios.cp=10, in place of 9: the same without an end; kern.hakios.cp=0 switches the modem off, at
  *                any level from 4. Refused where iOS may sleep by itself (syssleep=1 or 3)
  *
+ * With 9 and 10 the SIM is also asked, once it is open, whose it is (s10_cp_card.h), and root's cellular (userland/cellular) chooses the
+ * APN from iOS' own carrier settings. Texts are taken only after kern.hakios.cp_sms=1 (s10_cp_text.h); that daemon keeps them.
+ *
  * Without 3 no register is written, no secure call made and the modem not started. No partition is ever written: what the modem
  * writes in its settings is kept in memory and lost. Without 5 EFS is not opened; SEC_EFS and CPEFS never are.
  *
@@ -46,6 +49,8 @@
 #include <sys/board/input.h>
 #include <sys/board/ipa.h>
 #include <sys/errno.h>
+#include <sys/kauth.h>
+#include <sys/proc.h>
 #include <sys/sysctl.h>
 #include <sys/ubc.h>
 #include <sys/systm.h>
@@ -582,6 +587,7 @@ static void
 talk_done(struct cp_link *l, struct cp_files *files)
 {
 	cp_pin_end(l);
+	cp_card_end();
 	/* what it read and wrote names the phone */
 	(void)memset_s(l, sizeof(*l), 0, sizeof(*l));
 	(void)memset_s(files->nv, CP_NV_BYTES, 0, CP_NV_BYTES);
@@ -796,34 +802,81 @@ cp_pin_sysctl SYSCTL_HANDLER_ARGS
 	return error;
 }
 
-/* the operator's APN, given before the start by root. Read: only whether there is one */
+/* The operator's APN, from the carrier's settings or by hand (cp_apn_read), by root, until a connection was asked for. Read: only
+   whether there is one */
 static int
 cp_apn_sysctl SYSCTL_HANDLER_ARGS
 {
-	char apn[CP_APN_MOST + 2] = "";
-	const char *set = cp_data.apn[0] != 0 ? "set" : "not set";
+	char text[CP_GIVEN_MOST + 1] = "";
+	const char *set = cp_data.given >= APN_SET ? "set" : "not set";
 	int error = SYSCTL_OUT(req, set, strlen(set) + 1);
 
 #pragma unused(oidp, arg1, arg2)
 	if (error != 0 || req->newptr == USER_ADDR_NULL) {
 		return error;
 	}
-	if (req->newlen >= sizeof(apn)) {
+	if (req->newlen >= sizeof(text)) {
 		return EINVAL;
 	}
-	error = SYSCTL_IN(req, apn, req->newlen);
-	if (error != 0) {
-		return error;
+	error = SYSCTL_IN(req, text, req->newlen);
+	if (error == 0) {
+		error = cp_apn_set(text);
 	}
-	if (__sync_lock_test_and_set(&cp_busy, true)) {
-		return EBUSY;
-	}
-	error = cp_apn_set(apn) ? 0 : EINVAL;
-	__sync_lock_release(&cp_busy);
+	cp_wipe(text, sizeof(text));
 	return error;
 }
 SYSCTL_PROC(_kern_hakios, OID_AUTO, cp_apn, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, cp_apn_sysctl, "A",
-    "s10_cp=9: the operator's APN for mobile data, before the start");
+    "s10_cp=9: the operator's APN for mobile data, before the connection is asked for");
+
+/* whose SIM it is (s10_cp_give.h), for root's cellular alone; in no listing, so in no log */
+static int
+cp_card_sysctl SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	if (suser(kauth_cred_get(), NULL) != 0) {
+		return EPERM;
+	}
+	if (cp_level < 9) {
+		return ENOTSUP;
+	}
+	if (!__atomic_load_n(&cp_card.ready, __ATOMIC_ACQUIRE)) {
+		return EAGAIN;
+	}
+	return SYSCTL_OUT(req, &cp_card.give, sizeof(cp_card.give));
+}
+SYSCTL_PROC(_kern_hakios, OID_AUTO, cp_card, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_MASKED, NULL, 0, cp_card_sysctl, "S",
+    "s10_cp=9: what the APN is chosen by, for root");
+
+/* the oldest text not kept yet, for root's cellular alone; a text's number written: it is kept (s10_cp_text.h) */
+static int
+cp_text_sysctl SYSCTL_HANDLER_ARGS
+{
+	struct hakios_cp_text text;
+	uint32_t number;
+	int error;
+
+#pragma unused(oidp, arg1, arg2)
+	if (suser(kauth_cred_get(), NULL) != 0) {
+		return EPERM;
+	}
+	if (req->newptr != USER_ADDR_NULL) {
+		error = req->newlen != sizeof(number) ? EINVAL : SYSCTL_IN(req, &number, sizeof(number));
+		return error != 0 ? error : cp_text_kept(number) ? 0 : ENOENT;
+	}
+	if (cp_level < 9) {
+		return ENOTSUP;
+	}
+	if (!cp_text_oldest(&text)) {
+		return EAGAIN;
+	}
+	error = SYSCTL_OUT(req, &text, sizeof(text));
+	cp_wipe(&text, sizeof(text));
+	return error;
+}
+SYSCTL_PROC(_kern_hakios, OID_AUTO, cp_text, CTLTYPE_OPAQUE | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_MASKED, NULL, 0, cp_text_sysctl, "S",
+    "s10_cp=9, cp_sms=1: a text that came, for root");
+SYSCTL_UINT(_kern_hakios, OID_AUTO, cp_sms, CTLFLAG_RW | CTLFLAG_LOCKED, &cp_texts.on, 0,
+    "1: texts are taken from the modem, kept by cellular, and the network is told that they arrived (s10_cp=9); 0 (default): not");
 SYSCTL_PROC(_kern_hakios, OID_AUTO, cp_pin, CTLTYPE_OPAQUE | CTLFLAG_WR | CTLFLAG_LOCKED | CTLFLAG_ANYBODY, NULL, 0, cp_pin_sysctl, "S",
     "s10_cp=8: the SIM's PIN, once, from the app dev.hakios.simpin; never read back");
 

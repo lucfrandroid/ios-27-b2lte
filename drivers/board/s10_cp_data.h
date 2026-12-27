@@ -6,13 +6,17 @@
  * IpcTxDefinePdpContext, IpcTxSetPdpContext, IpcRxIpConfiguration, HandleIpAddr, IpcRxGprsCallStatus, IpcRxNetRegState. Their lengths
  * are the Galaxy S20's, and so are the order and the connection's number, 2 (Jesvi, tools/cellular/live-modem.c, MIT).
  *
- * Asked once, and only at home: roaming can cost money. The APN is the owner's; it and the address are never logged.
+ * Asked once, and only at home: roaming can cost money. The APN comes from the carrier's settings on the phone (userland/cellular),
+ * or from the owner; neither it, nor its user and password, nor the address are ever logged.
  * shortcut: a connection that the network ends is not asked for again; do so, further and further apart, once one has been held
  */
 #ifndef HAKIOS_S10_CP_DATA_H
 #define HAKIOS_S10_CP_DATA_H
 
 #define CP_APN_MOST     100u            /* the library takes 101; one 0 behind it */
+#define CP_USER_MOST    100u
+#define CP_PASS_MOST    32u             /* of the attach message */
+#define CP_GIVEN_MOST   (CP_APN_MOST + 1 + CP_USER_MOST + 1 + CP_PASS_MOST + 2)
 #define CP_DATA_CID     2u
 #define CP_IPV4         2u              /* DataProtocol 1; 5 is IPv6, 6 both */
 #define CP_IP_BYTES     0x9Au           /* of 0d 09, up to the MTU */
@@ -22,33 +26,71 @@ struct cp_session {
 	uint16_t mtu;
 };
 
+struct cp_apn {
+	char apn[CP_APN_MOST + 1], user[CP_USER_MOST + 1], password[CP_PASS_MOST + 1];
+	uint8_t auth;                           /* 0 none, 1 PAP, 2 CHAP: the library's 1 and 2; its 3, "either", is sent as 1 */
+};
+
+enum cp_given { APN_NONE, APN_WRITTEN, APN_SET, APN_USED };
+
 static struct cp_data {
-	char apn[CP_APN_MOST + 1];              /* written by the sysctl before the start only */
-	bool home, asked, up;
+	struct cp_apn apn;
+	uint32_t given;                         /* enum cp_given; the sysctl's thread and the talk's both change it, by compare and swap */
+	bool home, up;
 	struct cp_session session;
 } cp_data;
 
-/* letters, digits, points and hyphens. False: not an APN, and nothing is kept */
+/* "APN", or "APN\nuser\npassword\nP" (PAP) or "...\nC" (CHAP). False: not that, and nothing changes */
 static bool
-cp_apn_set(const char *apn)
+cp_apn_read(const char *text, struct cp_apn *a)
 {
-	uint32_t n = 0;
+	char *const to[] = { a->apn, a->user, a->password };
+	static const uint32_t most[] = { CP_APN_MOST, CP_USER_MOST, CP_PASS_MOST };
 
-	for (; apn[n] != 0; n++) {
-		const char c = apn[n];
+	memset(a, 0, sizeof(*a));
+	for (unsigned part = 0; part < 3; part++) {
+		for (uint32_t n = 0; *text != 0 && *text != '\n'; text++, n++) {
+			const char c = *text;
 
-		if (n == CP_APN_MOST || !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-')) {
-			return false;
+			if (n == most[part] || c < ' ' || c > '~' || (part == 0 && !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+			    (c >= '0' && c <= '9') || c == '.' || c == '-'))) {
+				return false;
+			}
+			to[part][n] = c;
+		}
+		if (*text == 0) {
+			return part == 0 && a->apn[0] != 0;
+		}
+		text++;
+	}
+	a->auth = text[0] == 'P' ? 1 : text[0] == 'C' ? 2 : 0;
+	return a->apn[0] != 0 && a->auth != 0 && text[1] == 0;
+}
+
+/* 0, or why not: EINVAL, or EBUSY once a connection was asked for with the one before */
+static int
+cp_apn_set(const char *text)
+{
+	struct cp_apn a;
+	const bool good = cp_apn_read(text, &a);
+	int error = good ? 0 : EINVAL;
+
+	if (good) {
+		if (__sync_bool_compare_and_swap(&cp_data.given, APN_NONE, APN_WRITTEN) ||
+		    __sync_bool_compare_and_swap(&cp_data.given, APN_SET, APN_WRITTEN)) {
+			cp_data.apn = a;
+			(void)__sync_bool_compare_and_swap(&cp_data.given, APN_WRITTEN, APN_SET);
+		} else {
+			error = EBUSY;
 		}
 	}
-	memset(cp_data.apn, 0, sizeof(cp_data.apn));
-	memcpy(cp_data.apn, apn, n);
-	return n != 0;
+	cp_wipe(&a, sizeof(a));
+	return error;
 }
 
 /* The messages in their order; m holds 0x151 bytes. Their length, 0 past the last */
 static uint32_t
-cp_data_message(unsigned step, const char *apn, uint8_t *m)
+cp_data_message(unsigned step, const struct cp_apn *a, uint8_t *m)
 {
 	static const struct { uint16_t length; uint8_t index, first; } message[] = { { 0x151, 0x14, 1 }, { 0xA, 3, 1 }, { 0x95, 1, 1 }, { 0xF8, 4, 1 } };
 	uint32_t length;
@@ -68,12 +110,20 @@ cp_data_message(unsigned step, const char *apn, uint8_t *m)
 		return length;
 	}
 	m[8] = step == 0 ? 1 : CP_DATA_CID;     /* 1: the attach's own connection */
-	if (step != 3) {                        /* 3 names a connection that 2 defined; no user, no password */
+	if (step != 3) {                        /* 3 names a connection that 2 defined */
 		m[9] = CP_IPV4;
-		memcpy(m + 10, apn, strlen(apn));
+		memcpy(m + 10, a->apn, strlen(a->apn));
 	}
 	if (step == 0) {
 		m[0x14F] = CP_IPV4;             /* abroad */
+	}
+	if (a->auth != 0 && step != 2) {
+		memcpy(m + (step == 0 ? 0x86 : 0xD), a->user, strlen(a->user));
+		memcpy(m + (step == 0 ? 0xEA : 0x71), a->password, strlen(a->password));
+		m[step == 0 ? 0x14E : 0xF5] = a->auth;
+		if (step == 3) {                /* which of the three are there */
+			m[9] = 0x10 | (a->user[0] != 0 ? 1 : 0) | (a->password[0] != 0 ? 2 : 0);
+		}
 	}
 	return length;
 }
@@ -124,11 +174,10 @@ cp_data_step(struct cp_link *l, uint32_t t)
 	uint8_t m[0x151];
 	uint32_t n;
 
-	if (cp_data.asked || !cp_data.home || cp_data.apn[0] == 0) {
+	if (!cp_data.home || !__sync_bool_compare_and_swap(&cp_data.given, APN_SET, APN_USED)) {
 		return;
 	}
-	cp_data.asked = true;
-	for (unsigned step = 0; (n = cp_data_message(step, cp_data.apn, m)) != 0; step++) {
+	for (unsigned step = 0; (n = cp_data_message(step, &cp_data.apn, m)) != 0; step++) {
 		m[2] = ++l->number;
 		if (!cp_send(l, CH_IPC0, m, n)) {
 			cp_say("s10_cp: data: message %u does not go\n", step);

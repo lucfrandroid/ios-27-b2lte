@@ -401,8 +401,11 @@ cp_ask(struct cp_link *l, uint8_t group, uint8_t index, const uint8_t *data, uin
 	return cp_send(l, CH_IPC0, m, 7 + n);
 }
 
+#include "s10_cp_give.h"
 #include "s10_cp_sim.h"
+#include "s10_cp_card.h"
 #include "s10_cp_data.h"
+#include "s10_cp_text.h"
 #include "s10_cp_net.h"
 
 /*
@@ -441,7 +444,8 @@ cp_told(uint32_t t, const struct cp_ipc *m)
  * CP_END: INIT_END is said, after which the modem works by itself, its radio too (Jesvi, on the S20); CP_HOLD stops short of
  * that. CP_ASK: also, every 10 s once it is on, questions: the SIM's state and its PIN's tries, the registration for calls and for
  * data. CP_PIN: also, the SIM's own every 5 s, and one PIN taken from the owner (s10_cp_sim.h).
- * CP_DATA: also, one connection asked for (s10_cp_data.h), its packets carried (s10_cp_net.h). CP_STAY: also, no end but the
+ * CP_DATA: also, whose SIM it is (s10_cp_card.h), one connection asked for (s10_cp_data.h), its packets carried (s10_cp_net.h), and
+ * texts taken if the owner turned that on (s10_cp_text.h). CP_STAY: also, no end but the
  * owner's; after CP_SAID_MS its messages are not said any more and the questions come once a minute, so no PIN is taken then.
  * *state: how far it went. True: the modem did not say that it crashed.
  */
@@ -549,6 +553,8 @@ cp_talk(struct cp_link *l, struct cp_files *files, uint32_t ms, enum cp_much muc
 						cp_told(t, &m);
 					}
 					cp_sim_told(t, &m);
+					cp_card_told(&m);
+					cp_text_told(t, &m);
 					cp_data_told(l, t, &m);
 					if (m.group == 1 && m.index == 1 && *state == TALK_UP) {
 						*state = TALK_ON;       /* PWR_UP: it takes messages from here on */
@@ -564,7 +570,9 @@ cp_talk(struct cp_link *l, struct cp_files *files, uint32_t ms, enum cp_much muc
 			cp_pin_step(l, t);
 		}
 		if (much >= CP_DATA) {
+			cp_card_step(l, t);
 			cp_data_step(l, t);
+			cp_text_step(l, t);
 		}
 		if (much >= CP_ASK && t - asked_sim >= (t >= CP_SAID_MS ? 60000 : much >= CP_PIN ? CP_SIM_EVERY : 10000)) {
 			asked_sim = t;

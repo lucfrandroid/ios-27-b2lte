@@ -3,6 +3,7 @@
  * played here: it finds the rings only by what is written in the shared memory, as the real one must.
  */
 #include <assert.h>
+#include <errno.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -357,6 +358,128 @@ script_data(uint32_t t)
 	}
 }
 
+/* a user and a password, where IpcTxSetLteAttachProfile and IpcTxSetPdpContext put them */
+static void
+with_password(void)
+{
+	struct cp_apn a;
+	uint8_t m[0x151];
+
+	assert(cp_apn_read("net.test\nuser\npass\nC", &a) && a.auth == 2);
+	assert(cp_data_message(0, &a, m) == 0x151 && strcmp((char *)m + 0x86, "user") == 0 && strcmp((char *)m + 0xEA, "pass") == 0 && m[0x14E] == 2);
+	assert(cp_data_message(2, &a, m) == 0x95 && strcmp((char *)m + 10, "net.test") == 0 && m[18] == 0);
+	assert(cp_data_message(3, &a, m) == 0xF8 && m[9] == 0x13 && strcmp((char *)m + 0xD, "user") == 0 && strcmp((char *)m + 0x71, "pass") == 0 &&
+	    m[0xF5] == 2);
+	assert(cp_apn_read("net.test\n\npass\nP", &a) && cp_data_message(3, &a, m) == 0xF8 && m[9] == 0x12 && m[0xF5] == 1);
+}
+
+/* the last thing said on the modem's first channel, and that nothing else was */
+static const uint8_t *
+only_said(void)
+{
+	struct seen r = find(235, 0);
+	const uint8_t *m = ipc + word(r.addresses + *r.rp * 4u) + 4;
+
+	assert(*r.wp == (*r.rp + 1u) % r.count);
+	*r.rp = *r.wp;
+	return m;
+}
+
+static void
+answer(uint8_t group, uint8_t index, uint8_t type, const void *data, uint32_t n)
+{
+	const struct cp_ipc m = { group, index, type, n, data };
+
+	cp_card_told(&m);
+	cp_text_told(1, &m);
+}
+
+/* a SIM asked whose it is, then texts; after a talk, on its rings */
+static void
+card_and_texts(void)
+{
+	static const uint8_t folder[] = { 2, 0x00, 0x3F, 0xFF, 0x7F };
+	uint8_t apps[1 + 48] = { 2, 1, 2, 0xA0, 5 }, text[6 + 30] = { 2, 1, 0, 0, 77, 30, 7 };
+	struct hakios_cp_text t;
+	struct seen r = find(235, 0);
+	const uint8_t *m;
+	uint32_t now_ms = 1000;
+
+	*r.rp = *r.wp;
+	lines[0] = 0;
+	cp_card = (struct cp_card){ .give = { .gid_n = { CP_GID_UNKNOWN, CP_GID_UNKNOWN } } };
+	answer(5, 0x0C, 3, "\x0A\x98\x33\x01\x32\x54\x76\x98\x10\x32\xF4", 11);
+	assert(strcmp(cp_card.give.iccid, "8933102345678") == 0);
+	cp_sim.lock = 3;
+	cp_card_step(&l, now_ms);
+	assert(*r.rp == *r.wp && !cp_card.ready);        /* not before the SIM is open */
+	cp_sim.lock = 0x82;
+	cp_card_step(&l, now_ms);
+	m = only_said();
+	assert(m[0] == 7 && m[4] == 0x0A && m[5] == 2 && m[6] == 2);
+	answer(0x80, 1, 2, "\x0A\x02\x02\x01\x80", 5);  /* refused: again after its time */
+	cp_card_step(&l, now_ms + 4999);
+	assert(*r.rp == *r.wp);
+	cp_card_step(&l, now_ms += 5000);
+	(void)only_said();
+	answer(0x0A, 2, 2, "\x0F" "999019876543210", 16);
+	cp_card_step(&l, ++now_ms);
+	m = only_said();
+	assert(m[0] == 7 && m[4] == 5 && m[5] == 0x0F && m[6] == 2);
+	apps[25] = 0, apps[26] = 3, memcpy(apps + 27, "\xA0\x00\x87", 3);
+	answer(5, 0x0F, 2, apps, sizeof(apps));
+	for (unsigned file = 0; file < 3; file++) {
+		cp_card_step(&l, ++now_ms);
+		m = only_said();
+		assert(m[0] == 0x2C && m[5] == 5 && m[6] == 2 && m[7] == 0xC0 && m[8] == 0 && m[9] == 3 && memcmp(m + 10, "\xA0\x00\x87\0", 4) == 0);
+		assert((m[0x1A] | m[0x1B] << 8) == cp_card_files[file] && memcmp(m + 0x1C, folder, 5) == 0 && m[0x2B] == 0xF);
+		if (file == 2) {
+			answer(5, 5, 2, "\x6A\x82\0", 3);
+			break;
+		}
+		answer(5, 5, 2, "\x90\0\x0A\x62\x08\x82\x02\x41\x21\x80\x02\0\x04", 13);
+		cp_card_step(&l, ++now_ms);
+		m = only_said();
+		assert(m[7] == 0xB0 && m[0x2B] == 4 && (m[0x1A] | m[0x1B] << 8) == cp_card_files[file]);
+		answer(5, 5, 2, file == 0 ? "\x90\0\x04\0\0\0\x02" : "\x90\0\x04\xAB\xCD\xFF\xFF", 7);
+	}
+	assert(!cp_card.ready);
+	cp_card_step(&l, ++now_ms);
+	assert(cp_card.ready && cp_card.give.code_digits == 5 && strcmp(cp_card.give.code, "99901") == 0 && cp_card.give.gid_n[0] == 4 &&
+	    memcmp(cp_card.give.gid[0], "\xAB\xCD\xFF\xFF", 4) == 0 && cp_card.give.gid_n[1] == 0);
+	assert(strstr(lines, "999") == NULL && strstr(lines, "893") == NULL);
+	/* a SIM that says nothing: it ends, and nothing is made up */
+	cp_card = (struct cp_card){ .give = { .gid_n = { CP_GID_UNKNOWN, CP_GID_UNKNOWN } } };
+	for (unsigned i = 0; i < 100000 && !cp_card.ready; i++, *r.rp = *r.wp) {
+		cp_card_step(&l, now_ms++);
+	}
+	assert(cp_card.ready && cp_card.give.code[0] == 0 && cp_card.give.gid_n[1] == CP_GID_UNKNOWN);
+	cp_card_end();
+	assert(!cp_card.ready);
+
+	/* texts: none taken, and the modem not told, before the owner's word */
+	answer(4, 7, 3, "", 0);
+	answer(4, 2, 3, text, sizeof(text));
+	cp_text_step(&l, 1);
+	assert(!cp_text_oldest(&t) && *r.rp == *r.wp && strstr(lines, "NOT taken: not turned on") != NULL);
+	cp_texts.on = 1;
+	cp_text_step(&l, 1);
+	m = only_said();
+	assert(m[0] == 7 && m[4] == 4 && m[5] == 7 && m[6] == 3);
+	answer(4, 2, 3, text, sizeof(text) - 1);          /* shorter than it says */
+	assert(!cp_text_oldest(&t));
+	for (unsigned i = 0; i < CP_TEXTS + 1; i++) {
+		text[4] = (uint8_t)(77 + i);
+		answer(4, 2, 3, text, sizeof(text));
+	}
+	assert(strstr(lines, "8 wait to be kept") != NULL && cp_text_oldest(&t) && t.reference == 77 && t.n == 30 && t.bytes[0] == 7);
+	cp_text_step(&l, 1);
+	assert(*r.rp == *r.wp && !cp_text_kept(99) && cp_text_kept(t.number) && !cp_text_kept(t.number));      /* not told before it is kept */
+	cp_text_step(&l, 1);
+	assert(memcmp(only_said() + 4, "\4\6\1\2\0\0\x4D\0", 8) == 0 && cp_text_oldest(&t) && t.reference == 78);
+	cp_texts.on = 0;
+}
+
 /* packets, down by the engine and by both rings, and up; as the phone's own kernel reads and writes them */
 static uint8_t came[8][2048];
 static size_t came_n[8];
@@ -596,7 +719,9 @@ main(void)
 	assert(pin_start(1, 3, true, 25000) == 0 && strstr(lines, "PIN: not taken any more") != NULL);
 
 	/* data: only at home, once, its address read and not said */
-	assert(!cp_apn_set("a b") && !cp_apn_set("") && cp_apn_set("internet.test"));
+	assert(cp_apn_set("a b") == EINVAL && cp_apn_set("") == EINVAL && cp_apn_set("a\nu") == EINVAL && cp_apn_set("a\nu\np\nX") == EINVAL);
+	assert(cp_apn_set("a\nu\np\nPP") == EINVAL && cp_data.given == APN_NONE && cp_apn_set("other.test") == 0 && cp_apn_set("internet.test") == 0);
+	with_password();
 	data_play = abroad_only = true;
 	for (unsigned i = 0; i < 2; i++, abroad_only = false) {
 		memset(ipc, 0, 0x300000);
@@ -608,7 +733,8 @@ main(void)
 	}
 	assert(memcmp(&cp_data.session, "\x0A\x14\x1E\x28\x09\x09\x09\x09\0\0\0\0\x78\x05", 14) == 0);
 	assert(strstr(lines, "IPv4 address (not shown) and a name server, MTU 1400\n") != NULL && strstr(lines, "internet.test") == NULL);
-	assert(carries == 1 && !l.carried);
+	assert(carries == 1 && !l.carried && cp_apn_set("late.test") == EBUSY);
+	card_and_texts();
 	packets();
 	/* the connection's end */
 	assert(cp_data.up);
@@ -619,7 +745,7 @@ main(void)
 
 	/* it stays on until it is told: here at the 400th second, in fewer looks */
 	memset(ipc, 0, 0x300000);
-	data_seen = 0, cp_data.asked = cp_data.home = false;
+	data_seen = 0, cp_data.given = APN_SET, cp_data.home = false;
 	lines[0] = 0;
 	tells = now = seconds = 0, stop_at = 400;
 	assert(cp_talk(&l, &files, UINT32_MAX, CP_STAY, &state) && state == TALK_ON && !l.carried && carries == 2);

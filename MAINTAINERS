@@ -378,11 +378,15 @@ STORAGE
 F:	drivers/board/ufs.c
 F:	drivers/board/ufshc.c
 F:	drivers/board/ufshc.h
+F:	drivers/board/s10_ufs.c
+F:	drivers/board/s10_ufs.h
+F:	drivers/board/s10_ufs_core.h
 F:	drivers/board/virtio_blk.c
 F:	drivers/iokit/BoardMedia.cpp
 T:	workbench/ufs_driver_test.c
 T:	workbench/ufs_whitelist_test.c
 T:	workbench/ufs_native_read_test.c
+T:	workbench/s10_ufs_test.c
 D:	Documentation/porting.md
 K:	ufs=, ufs_native=, ufs_write=, var_apfs=
 

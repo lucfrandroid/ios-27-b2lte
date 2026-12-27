@@ -64,6 +64,7 @@
 #include <vm/memory_types.h>
 #include "kernel.h"
 #include "ufshc.h"
+#include "s10_ufs.h"
 #include "ufs_wait.h"
 #include "ufs_window.h"
 
@@ -571,6 +572,21 @@ hakios_ufs_report(const char *when)
 	}
 }
 
+/* This kernel's own driver: the Galaxy S10's (board/s10_ufs.c, read only) or the Snapdragons' (board/ufshc.c) */
+static bool ufs_s10;
+
+static bool
+ufs_list_in(void)
+{
+	return ufs_s10 ? s10_ufs_list_in() : ufshc_list_in();
+}
+
+static int
+ufs_read_unit(uint8_t lun, uint64_t offset, uint8_t *dst, uint64_t len)
+{
+	return ufs_s10 ? s10_ufs_read(lun, offset, dst, len) : ufshc_read(lun, offset, dst, len);
+}
+
 static uint64_t
 ufs_part_bytes(uint32_t part)
 {
@@ -596,7 +612,7 @@ ufs_read_mailbox(uint32_t part, uint64_t offset, uint8_t *dst, uint64_t len)
 		}
 	}
 	lck_mtx_lock(&ufs_lock);
-	if (ufshc_list_in()) {
+	if (ufs_list_in()) {
 		/* this kernel's own transfer list is in the controller: UEFI's driver must not be asked to ring */
 		if (ufs_mailbox_refused++ < 4) {
 			printf("ufs: %s: not asked of the loader while this kernel's own transfer list is in\n",
@@ -639,7 +655,7 @@ ufs_read_native(uint32_t part, uint64_t offset, uint8_t *dst, uint64_t len)
 	if (part >= ufs_parts || ufs_lun[part] == 0xff) {
 		return ENXIO;
 	}
-	return ufshc_read(ufs_lun[part], ufs_lun_offset[part] + offset, dst, len);
+	return ufs_read_unit(ufs_lun[part], ufs_lun_offset[part] + offset, dst, len);
 }
 
 /* The switches of lists, with the loader's mailbox held: nothing is asked of UEFI meanwhile */
@@ -650,7 +666,7 @@ ufs_native_in(bool prove)
 
 	lck_mtx_lock(&ufs_lock);
 	/* (a loader that did not answer may still be inside UEFI's driver) */
-	error = ufs_dead ? EIO : ufshc_switch_in(prove);
+	error = ufs_dead ? EIO : ufs_s10 ? s10_ufs_switch_in() : ufshc_switch_in(prove);
 	lck_mtx_unlock(&ufs_lock);
 	return error;
 }
@@ -661,7 +677,7 @@ ufs_native_out(const char *why)
 	int error;
 
 	lck_mtx_lock(&ufs_lock);
-	error = ufshc_switch_out(why);
+	error = ufs_s10 ? s10_ufs_switch_out() : ufshc_switch_out(why);
 	lck_mtx_unlock(&ufs_lock);
 	return error;
 }
@@ -689,7 +705,7 @@ ufs_read(uint32_t part, uint64_t offset, uint8_t *dst, uint64_t len)
 		}
 	}
 	error = ufs_read_mailbox(part, offset, dst, len);
-	if (error != 0 && ufs_lun[part] != 0xff && ufshc_list_in()) {
+	if (error != 0 && ufs_lun[part] != 0xff && ufs_list_in()) {
 		/*
 		 * This kernel's own list went back in while the read waited for the loader's mailbox --
 		 * the writing over (ufs_write_restore puts the list in with the mailbox held, and says
@@ -762,7 +778,7 @@ ufs_write(uint32_t op, uint32_t part, uint64_t offset, const uint8_t *src, uint6
 			count = per;
 		}
 		lck_mtx_lock(&ufs_lock);
-		if (ufshc_list_in()) {
+		if (ufs_list_in()) {
 			/* it did not go out after all: UEFI's driver must not be asked to ring */
 			error = EIO;
 		} else {
@@ -867,7 +883,7 @@ ufs_var_flush(void)
 		error = ufshc_flush(ufs_var_lun);
 	} else if (ufs_page->write_can & BLOCK_CAN_FLUSH) {
 		lck_mtx_lock(&ufs_lock);
-		error = ufshc_list_in() ? EIO : ufs_request(BLOCK_OP_FLUSH, (uint32_t)ufs_write_part, ufs_window.first, 1, NULL, NULL);
+		error = ufs_list_in() ? EIO : ufs_request(BLOCK_OP_FLUSH, (uint32_t)ufs_write_part, ufs_window.first, 1, NULL, NULL);
 		lck_mtx_unlock(&ufs_lock);
 	}
 	/* (a loader that knows no flush has flushed and read back every write before it answered) */
@@ -1890,7 +1906,7 @@ ufs_native_map(bool all_units)
 	for (uint32_t k = 0; good && k < n; k++) {
 		volatile struct loader_block_part *e = &ufs_page->part[units[k]];
 
-		if (ufshc_read((uint8_t)e->unit, 4096, mine, 4096) != 0 || memcmp(mine, theirs + k * 4096, 4096) != 0) {
+		if (ufs_read_unit((uint8_t)e->unit, 4096, mine, 4096) != 0 || memcmp(mine, theirs + k * 4096, 4096) != 0) {
 			printf("ufs: native: %s: LUN %u's block 1 is NOT what the loader reads as its block 1\n", e->name, e->unit);
 			good = false;
 		} else {
@@ -2477,7 +2493,7 @@ ufs_write_test(void)
 			why = "a read failed";
 		} else {
 			lck_mtx_lock(&ufs_lock);
-			if (!ufshc_list_in() && ufs_request(BLOCK_OP_WRITE, part, ufs_window.first - 1, 1, NULL, r) == 0) {
+			if (!ufs_list_in() && ufs_request(BLOCK_OP_WRITE, part, ufs_window.first - 1, 1, NULL, r) == 0) {
 				why = "THE LOADER DID NOT REFUSE A WRITE OUTSIDE THE WINDOW";
 			}
 			status = ufs_page->answer.status;
@@ -2679,7 +2695,19 @@ hakios_ufs_init(void)
 		uint32_t mode = check, compare = 0;
 
 		PE_parse_boot_argn("ufs_native_check", &compare, sizeof(compare));
-		if (!ufshc_probe(&offer, mode == 2)) {
+		ufs_s10 = s10_ufs_board();
+		if (ufs_s10) {
+			/* looked at, or compared here and given back: ufs_native_on is never set, so nothing is mounted through it */
+			compare = mode == 1 && compare != 0;
+			if (s10_ufs_probe(&offer, compare != 0) && compare != 0 && ufs_native_map(false)) {
+				ufs_native_check();
+				kfree_data(ufs_cmp_x, UFS_CMP_BUFFER);
+				kfree_data(ufs_cmp_y, UFS_CMP_BUFFER);
+				s10_ufs_report();
+			}
+			memset(ufs_lun, 0xff, sizeof(ufs_lun));
+			printf("ufs: the storage is read and written through the loader\n");
+		} else if (!ufshc_probe(&offer, mode == 2)) {
 			if (mode != 2) {
 				printf("ufs: this kernel's own UFS driver is not used: through the loader\n");
 			}

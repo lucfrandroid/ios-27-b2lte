@@ -261,6 +261,14 @@ ufshc_read(uint8_t lun __unused, uint64_t offset, uint8_t *dst, uint64_t len)
 	return 0;
 }
 void ufshc_report(const char *when __unused) {}
+/* board/s10_ufs.c, on its own board only (s10_ufs_test.c) */
+bool s10_ufs_board(void) { return false; }
+bool s10_ufs_probe(const struct ufshc_loader *loader __unused, bool read __unused) { return false; }
+bool s10_ufs_list_in(void) { return false; }
+int s10_ufs_switch_in(void) { return ENXIO; }
+int s10_ufs_switch_out(void) { return ENXIO; }
+int s10_ufs_read(uint8_t lun __unused, uint64_t offset __unused, uint8_t *to __unused, uint64_t length __unused) { return ENXIO; }
+void s10_ufs_report(void) {}
 /* (the same read, its caller spinning a while before it sleeps: here there is no waiting either way) */
 int ufshc_read_spin(uint8_t lun, uint64_t offset, uint8_t *dst, uint64_t len, uint32_t spin_us __unused) { return ufshc_read(lun, offset, dst, len); }
 /* the data volume's writes (ufs_write=1 with the native driver): no controller here, so nothing may be written */

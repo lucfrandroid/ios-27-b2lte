@@ -42,6 +42,7 @@ said(const char *format, ...)
 vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size __unused) { return phys_addr; }
 vm_offset_t ml_io_map_unmappable(vm_offset_t p, vm_size_t s __unused, unsigned int f __unused) { return p; }
 uint64_t kvtophys(vm_offset_t va) { return va; }
+void s10_ufs_quiesce(void) {}               /* board/s10_ufs.c, another board's */
 boolean_t pmap_valid_address(uint64_t addr __unused) { return TRUE; }
 void FlushPoC_DcacheRegion(vm_offset_t va __unused, size_t length __unused) { }
 boolean_t ml_set_interrupts_enabled(boolean_t enable __unused) { return FALSE; }

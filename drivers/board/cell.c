@@ -44,6 +44,11 @@ static struct {
 	uint64_t        arp, dhcp, to_modem, from_modem, dropped_out, dropped_in, not_ip4;
 } cell_count;
 static bool cell_attached, cell_trace;
+static const struct hakios_cell_way ipa_way = {
+	.name = "the modem through the IPA", .transmit = hakios_ipa_transmit, .poll = hakios_ipa_poll, .ready = hakios_ipa_data_ready,
+	.status = hakios_ipa_status,
+};
+static const struct hakios_cell_way *cell_way = &ipa_way;       /* set before en1 is made, then left */
 
 static inline uint32_t
 get32(const uint8_t *p)
@@ -123,7 +128,7 @@ arp_answer(const uint8_t *frame, size_t length)
 	memcpy(reply + 28, arp + 24, 4);
 	memcpy(reply + 32, arp + 8, 10);                /* the asker's addresses */
 	cell_count.arp++;
-	if (cell_trace) {
+	if (cell_trace && !cell_way->hide) {
 		printf("cell: ARP: %u.%u.%u.%u is the router\n", arp[24], arp[25], arp[26], arp[27]);
 	}
 	hakios_net_input_unit(CELL_UNIT, reply, sizeof(reply));
@@ -240,7 +245,10 @@ dhcp_answer(const uint8_t *frame, size_t length, const uint8_t *udp)
 	memcpy(reply + 6, router_mac, 6);
 	put16(reply + 12, 0x0800);
 	cell_count.dhcp++;
-	printf("cell: DHCP %s answered with %s: %u.%u.%u.%u/%u.%u.%u.%u, router %u.%u.%u.%u, DNS %u.%u.%u.%u %u.%u.%u.%u, MTU %u\n",
+	if (cell_way->hide) {
+		printf("cell: DHCP %s answered with %s\n", type == DHCP_DISCOVER ? "discover" : "request",
+		    kind == DHCP_OFFER ? "an offer" : kind == DHCP_ACK ? "an acknowledgement" : "a refusal");
+	} else printf("cell: DHCP %s answered with %s: %u.%u.%u.%u/%u.%u.%u.%u, router %u.%u.%u.%u, DNS %u.%u.%u.%u %u.%u.%u.%u, MTU %u\n",
 	    type == DHCP_DISCOVER ? "discover" : "request", kind == DHCP_OFFER ? "an offer" : kind == DHCP_ACK ? "an acknowledgement" : "a refusal",
 	    session.address >> 24, (session.address >> 16) & 0xff, (session.address >> 8) & 0xff, session.address & 0xff,
 	    session.mask >> 24, (session.mask >> 16) & 0xff, (session.mask >> 8) & 0xff, session.mask & 0xff,
@@ -292,7 +300,7 @@ cell_transmit(mbuf_t packet, size_t length)
 			cell_count.dropped_out++;       /* (a release, say, or no session yet: not the modem's either) */
 		}
 	} else if (type == 0x0800) {
-		ok = session.up && cell_routed(frame, length) && hakios_ipa_transmit(CELL_MUX, frame + 14, length - 14);
+		ok = session.up && cell_routed(frame, length) && cell_way->transmit(CELL_MUX, frame + 14, length - 14);
 		if (ok) {
 			cell_count.to_modem++;
 		} else {
@@ -333,7 +341,7 @@ static unsigned
 cell_poll(void)
 {
 	static unsigned ticks;
-	unsigned got = hakios_ipa_poll(cell_receive);
+	unsigned got = cell_way->poll(cell_receive);
 	bool stopped = false;
 
 	/*
@@ -341,32 +349,31 @@ cell_poll(void)
 	 * is not said to be over): nothing more can pass, so the link goes down as if the session had ended, and the stack
 	 * stops sending on it (nor are its ARP and DHCP answered). A session told afterwards brings it up again.
 	 */
-	if (session.up && !hakios_ipa_data_ready()) {
+	if (session.up && !cell_way->ready()) {
 		lck_mtx_lock(&cell_lock);
-		stopped = session.up && !hakios_ipa_data_ready();
+		stopped = session.up && !cell_way->ready();
 		if (stopped) {
 			session.up = false;
 		}
 		lck_mtx_unlock(&cell_lock);
 	}
 	if (stopped) {
-		printf("cell: the IPA's data path is stopped: en1's link is taken down\n");
+		printf("cell: the data path (%s) is stopped: en1's link is taken down\n", cell_way->name);
 		hakios_net_link_state_unit(CELL_UNIT, false);
 	}
 
 	if (++ticks % 30000 == 0 && (cell_count.to_modem != 0 || cell_count.from_modem != 0 || cell_count.dropped_out != 0)) {
 		char line[256];
 
-		hakios_ipa_status(line, sizeof(line));
+		cell_way->status(line, sizeof(line));
 		printf("cell: so far %llu packets to the modem, %llu from it; dropped %llu out, %llu in; %llu not IPv4; ARP %llu, DHCP %llu; "
-		    "IPA: %s\n", cell_count.to_modem, cell_count.from_modem, cell_count.dropped_out, cell_count.dropped_in, cell_count.not_ip4,
+		    "%s\n", cell_count.to_modem, cell_count.from_modem, cell_count.dropped_out, cell_count.dropped_in, cell_count.not_ip4,
 		    cell_count.arp, cell_count.dhcp, line);
 	}
 	return got;
 }
 
 static struct hakios_net_link cell_link = {
-	.name = "the modem through the IPA",
 	.unit = CELL_UNIT,
 	.address = { 0x02, 0x68, 0x61, 0x6b, 0x69, 0x01 },
 	.wireless = false,
@@ -399,7 +406,10 @@ hakios_cell_session(bool up, uint32_t address, uint32_t mask, uint32_t gateway, 
 	session.mtu = mtu;
 	session.up = up && address != 0;
 	lck_mtx_unlock(&cell_lock);
-	printf("cell: the data session is %s: %u.%u.%u.%u (the modem's mask %u.%u.%u.%u and gateway %u.%u.%u.%u; en1 is told /%u and router "
+	if (cell_way->hide) {
+		printf("cell: the data session is %s, MTU %u (addresses not shown)%s\n", session.up ? "UP" : "down", mtu,
+		    cell_attached ? "" : " (no en1)");
+	} else printf("cell: the data session is %s: %u.%u.%u.%u (the modem's mask %u.%u.%u.%u and gateway %u.%u.%u.%u; en1 is told /%u and router "
 	    "%u.%u.%u.%u), DNS %u.%u.%u.%u %u.%u.%u.%u, MTU %u%s\n", session.up ? "UP" : "down",
 	    address >> 24, (address >> 16) & 0xff, (address >> 8) & 0xff, address & 0xff,
 	    session.modem_mask >> 24, (session.modem_mask >> 16) & 0xff, (session.modem_mask >> 8) & 0xff, session.modem_mask & 0xff,
@@ -422,11 +432,19 @@ hakios_cell_session(bool up, uint32_t address, uint32_t mask, uint32_t gateway, 
 void
 hakios_cell_attach(void)
 {
+	hakios_cell_attach_on(&ipa_way);
+}
+
+void
+hakios_cell_attach_on(const struct hakios_cell_way *way)
+{
 	uint32_t t = 0;
 
-	if (cell_attached || !hakios_ipa_data_ready()) {
+	if (cell_attached || !way->ready()) {
 		return;
 	}
+	cell_way = way;
+	cell_link.name = way->name;
 	PE_parse_boot_argn("modem_ipa_data_trace", &t, sizeof(t));
 	cell_trace = t != 0;
 	cell_attached = hakios_net_attach(&cell_link);

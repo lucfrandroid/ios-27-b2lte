@@ -54,6 +54,20 @@ void hakios_ipa_modem_endpoints(uint32_t *to_modem, uint32_t *from_modem);
 void hakios_cell_session(bool up, uint32_t address, uint32_t mask, uint32_t gateway, uint32_t dns1, uint32_t dns2, uint32_t mtu);
 /* Make en1 on the IPA's data path once hakios_ipa_data_setup() has succeeded. */
 void hakios_cell_attach(void);
+/*
+ * What carries en1's packets, when it is not the IPA (the Galaxy S10's modem, board/s10_cp.c): the functions above, with
+ * their rules; mux 1 is en1's. hide: the session's addresses are not said in the log.
+ */
+struct hakios_cell_way {
+	const char *name;
+	bool hide;
+	bool (*transmit)(uint8_t mux, const void *packet, size_t length);
+	unsigned (*poll)(void (*receive)(uint8_t mux, const uint8_t *packet, size_t length));
+	bool (*ready)(void);
+	void (*status)(char *to, size_t size);
+};
+/* ... and en1 made on it, once; before hakios_cell_session() */
+void hakios_cell_attach_on(const struct hakios_cell_way *way);
 
 #endif /* KERNEL */
 #endif /* _SYS_HAKIOS_IPA_H_ */

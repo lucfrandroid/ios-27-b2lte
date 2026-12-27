@@ -81,3 +81,21 @@ can write to a card.
   the card's driver still has no write command.
 - **Not known: what comes after the folder.** Next is the mount of the volume through `lifs`, the first of its kind here (a
   panic there is possible), then the file provider (`userfs_provider`) that Files shows it by.
+
+## Why boot-hw73 mounted the volume and panicked
+
+- [M] fskitd's file system in memory is mounted to read and write, and the volume's mount succeeds for fskitd and
+  diskarbitrationd. 5 to 20 ms later: `backtrace.c:84`, assertion failed, in fskitd.
+- By the panic's stack: a file is looked up, the volume's trigger mounts it in the kernel, `lifs` prepares an
+  `IOMemoryDescriptor`, and `upl_create()` records who asked for the pages (`UPL_DEBUG`, on in a development kernel). The
+  record keeps 32-bit offsets from the kernel's text. `lifs` is in `kernel_map`, 0xb3766180c away on that boot: no fit.
+- A frame out of reach is recorded as `_backtrace_packed_out_of_reach` now, Apple's own answer on x86_64
+  (`kernel/patches/0004-mach.patch`). All packed backtraces go through that one function: pages' requests and commits, zone
+  logging, VM objects.
+- Not chosen: `lifs` within 2 GB of the kernel. With this phone's memory `kernel_map` begins beyond that, so it would take a
+  place in the kernel's image with its pages made executable. Nor `UPL_DEBUG` off: it changes a structure's size and leaves
+  the other users of the same record.
+- Read for a second trap of the kind: the read-write lock's debug entry (`lock_rw.c`) keeps the same 32 bits without a check,
+  so a panic text may name a wrong caller there, no more. Allocation tags and task references by caller find no kext for
+  `lifs` and take their default. `VM_KERNEL_UNSLIDE` and telemetry are 64-bit. `lifs`' own logs go through our loader.
+- **Not known: whether the kernel's mount of the volume ends well,** then reads and paging through `lifs`.

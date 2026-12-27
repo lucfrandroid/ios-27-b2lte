@@ -226,6 +226,14 @@ On boot-hw77, 6 went through, without a SIM: on (PWR_UP), 123 frames, none refus
 
 It wrote both halves of its settings once, after 5 s, and read none: see the open questions.
 
+On boot-hw78, 8 ran for its five minutes with the owner's SIM: `SIM state 03 01`, it wants its PIN; the tries, asked every 5 s, answered
+`00 03 01 03`: the PIN has 3. The app opened its entry at 7 s and showed the tries. No PIN was typed in time, none sent. New there:
+
+- `0b 0d`, a notice, once, at 46 s, 230 bytes: service mode, "big data info": a text of statistics that Samsung's library only logs and hands
+  to a statistics app of Android's. It wants no answer and does not matter here. It may describe the network: its content is not logged.
+- Files command 11 (hexadecimal) is "open a file by its name"; 22 bytes, since the name is short. Answered "not there", as the three before
+  it, and the modem went on. Its name is not logged. Only if something were found missing would the names be worth a look.
+
 ## What others have: custom ROMs, open projects
 
 **Custom ROMs** (LineageOS, TWRP) have the kernel's side in source, which is what step 2b follows. The rest, the boot words and all
@@ -311,10 +319,10 @@ Each step's own test takes about a minute once the image is on. The hours are an
 | --- | --- | --- | --- | --- |
 | 1a. `s10_cp=7`, a SIM in | `kern.hakios.cp=7`, the log | `SIM lock, tries left last … 01 03 01 03`: 3 tries | registers, if there is no PIN | written |
 | 1b. `s10_cp=8`, the PIN | `kern.hakios.cp=8`, the app SIM PIN: type, unlock | `PIN: sent, once`, then `SIM state` other than `03 01`, then `registration … 02` | registers | written |
-| 2a. `s10_cp=9`, an address | `kern.hakios.cp_apn=` the APN, then `cp=9` | `the network gave an IPv4 address` | **attach, one connection** | written |
+| 2a. `s10_cp=9`, an address | `kern.hakios.cp=9`, the PIN; the APN comes by itself | `the network gave an IPv4 address` | **attach, one connection** | written |
 | 2b. Packets to iOS | the same run, Wi-Fi off, a page | the page; `net: en1 … link … up`, `DHCP … an offer` | **what iOS sends**, for 5 minutes at most | written |
 | 2c. The modem stays on | `s10_cp=10` in place of 9, `kern.hakios.cp=0` to end it | still a page after 10 minutes | same | written, **without the phone's sleep**: refused with `syssleep=1` or `3` |
-| 3a. A text received | send one to the phone | it is shown in our own view | an acknowledgement | 1 to 2 days, if the operator delivers it this way |
+| 3a. A text received | `kern.hakios.cp_sms=1` in a run of 9 or 10, then send one to the phone | `text: … kept; the network is told`, a file in `/private/var/root/texts` | an acknowledgement | written, without a view; if the operator delivers it this way |
 | 3b. A text sent | one to the owner's other phone | it arrives | **a text, one per order** | half a day after 3a |
 | 3c. In Messages | a conversation | both ways | the owner's texts | 1 to 2 weeks, uncertain |
 
@@ -331,14 +339,23 @@ go up as they are on channel 10's ring, and come down through the packet engine,
 `drivers/board/cell.c` now takes a way out other than the Qualcomm one, and does not log the addresses on this phone. The first run with
 data is also the first with packets: there is no level that asks for an address only.
 
-**Texts.** A text acknowledged and not kept is lost, so nothing is acknowledged before something keeps it: a daemon with
-`/dev/hakios-cp`, which 3a starts with. A text's bytes never go to the log. From this phone's library: `04 07` answered once; `04 02` brings kind of
+**The APN, by itself** (`drivers/board/s10_cp_card.h`, `userland/cellular`). Once the SIM is open, the kernel asks it for its operator's code, how the
+card's number begins and its two groups, and gives them to root alone, by `kern.hakios.cp_card`, which no listing shows. The daemon
+`cellular` looks for them among the names in iOS' own `Carrier Bundles`, takes the entry for internet (user, password, PAP or CHAP too)
+and writes `kern.hakios.cp_apn`. The closest name wins; if the settings still leave more than one APN, or the SIM did not say what is
+needed, it says so and gives none. One written by hand before stays. On iOS 27.2's own folder, with a made-up card for each of its 1,916
+names: 1,838 give an APN, 66 have none for internet, 6 are IPv6 alone, 6 leave more than one. The log says only that an APN was found.
+
+**Texts** (`drivers/board/s10_cp_text.h`, the same daemon). A text acknowledged and not kept is lost, so nothing is acknowledged before it is
+kept: the kernel holds up to 8; the daemon writes each to a file that only root reads, down to the flash, then tells the kernel, which tells
+the network. Off until the owner writes `kern.hakios.cp_sms=1`: until then the modem is not told that we take texts. The file is the kind, one byte,
+then the centre and the PDU. A text's bytes never go to the log. From this phone's library: `04 07` answered once; `04 02` brings kind of
 network (2) at 7, reference at 0xB, length at 0xC, then the service centre and the PDU at 0xD; the good report is `04 06`, execute, 12 bytes: 2,
 0, 0, the reference, 0. A small view of ours is much sooner than Messages, which needs a hook in `imagent` made for iOS 27.2.
 
 **From the owner:**
 
-- The operator, its APN for the internet, and whether that APN asks for a user or a password (not handled yet).
+- The operator only if the log says that no APN could be chosen.
 - Is the SIM's PIN on? How many tries has it, as far as they know? Is the SIM a card, not an eSIM?
 - Does another phone with this SIM receive texts with 4G calls (VoLTE) turned off? If yes, the operator does not need IMS for them.
 - A yes for each: 7, 8 (one try), 9 (attach and a connection), 3a, and each text sent.

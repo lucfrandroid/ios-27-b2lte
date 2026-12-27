@@ -26,8 +26,14 @@ For `drivers/board/s10_cp*`. The way and what is known: [s10-modem-plan.md](s10-
 - **SIM status.** The S20 refused the question `05 01`, and told the state by itself. This phone's library has the same question.
 - **The codes**, from the library. SIM state: `00` or `82` ready, `80` no card, `03 01` wants its PIN, `03 02` its PUK, `03 05` blocked.
   Registration: 2 at home, 3 searching, 4 or 9 refused, 6 abroad, 1 or 8 not registered. Others are shown as numbers.
-- **The tries left.** `05 08` is asked with 1 (how many locks) and 3 (the PIN); that first 1 is assumed: Android hands it to the library.
-  If the modem answers otherwise, or not at all, no PIN is ever sent.
+- **The tries left**: settled on boot-hw78. `05 08`, asked with 1 and 3, is answered `00 03 01 03`: the PIN, 3 tries.
+- **The SIM's groups and code length** are read from its files (`05 05`, as the library does): never run. If the modem refuses, and iOS' settings
+  have several carriers for the operator's code, no APN is chosen, and the log says so.
+- **How iOS itself matches a carrier's name** is not documented: that "GID1-…", "GID2-…" and "ID-…" are beginnings, and that the closest name wins, is
+  deduced from the names. A wrong match would only give a wrong APN, which the network refuses.
+- **The kind of password** is missing from all but one of iOS' entries: PAP is taken, the default Apple documents for configuration profiles.
+- **The attach** uses the internet APN; a few carriers have another one for it (`AttachAPN`), not used.
+- **What `04 07` changes** in the modem, once answered, is not known. How long the network waits for `04 06` neither: the daemon looks every 2 s.
 - **After a wrong PIN** the modem may answer with the state or with a refusal, `80 01`: not known. The tries are asked again, not deduced.
 - **The app's one call.** That iOS lets a sideloaded app write a sysctl of ours is assumed from others open to everyone. If not, the app says error 1 and no try is used.
 - **A picture of the PIN's keys.** The app stops while iOS says that the screen is recorded. The kernel's own touch and screen traces are

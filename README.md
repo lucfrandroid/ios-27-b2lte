@@ -9,7 +9,7 @@ Android's data. No file of Apple's or Samsung's is in this repository: you need 
 
 ## What works
 
-State of 27 December 2026, image `boot-hw72`. "Works" means seen on a real S10.
+State of 27 December 2026, image `boot-hw75`. "Works" means seen on a real S10.
 
 | Part | State |
 | --- | --- |
@@ -29,8 +29,8 @@ State of 27 December 2026, image `boot-hw72`. "Works" means seen on a real S10.
 | Metal games | partly: most test scenes at 58 frames a second, the heavy ones at 22 to 33 |
 | Rotation, accelerometer | works |
 | Sleep | works on command: all seven of the kernel's processors go off and come back, the screen lights again. Not yet by itself, battery gain not measured |
-| SD card | read only by choice: iOS reads the card and finds its exFAT volume, then lets it go again; not yet shown in Files |
-| Modem | starts and is switched off again: its firmware is accepted and its boot code runs. It has not read our first message yet, so no mobile data, calls or SMS |
+| SD card (exFAT) | shown in Files, read only by choice; not tested further |
+| Modem | starts, answers and runs its main program, then is switched off again. It has neither its settings nor the SIM yet, so no mobile data, calls or SMS |
 | GPS, NFC, fingerprint | not there |
 
 Measured on the phone: a scrolling list runs at 59 frames a second, Control Center at about 48, a screen full of Liquid

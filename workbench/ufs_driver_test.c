@@ -1138,6 +1138,9 @@ read_ahead_by_its_threads(void)
 	CHECK(logged("ufs: now: 8 requests that do not wait served by this driver's threads"), "reported: %s", log_text);
 }
 
+static bool key_is_down;
+static bool the_key(void) { return key_is_down; }
+
 /* The system sleeps only with the data volume on the flash; one still being written is waited for again, not started twice. */
 static void
 sleep_only_when_committed(void)
@@ -1151,7 +1154,18 @@ sleep_only_when_committed(void)
 	CHECK(!hakios_sleep_flush() && volume_syncs == 3, "asked once: %u", volume_syncs);
 	CHECK(volume_told_to_stop && volume_says == 3, "told to stop, its state said: %u", volume_says);
 	volume_moves = true;
-	CHECK(!sleep_flush_wait(4000) && logged("is NOT committed yet"), "one that moves is waited for past 3 s: %s", log_text);
+	CHECK(!sleep_flush_wait(4000, NULL) && logged("is NOT committed yet"), "one that moves is waited for past 3 s: %s", log_text);
+	hakios_sleep_key = the_key;
+	key_is_down = true;
+	CHECK(!hakios_sleep_flush() && logged("the power button is pressed"), "the button gives it up: %s", log_text);
+	volume_busy = false;
+	volume_told_to_stop = false;
+	usleep(50000);
+	volume_busy = true;             /* a new one: given up and told to stop */
+	CHECK(!hakios_sleep_flush() && volume_syncs == 4, "started: %u", volume_syncs);
+	usleep(50000);
+	CHECK(volume_told_to_stop, "and told to stop");
+	key_is_down = false;
 	volume_busy = false;
 	CHECK(hakios_sleep_flush(), "committed after all: %s", log_text);
 }

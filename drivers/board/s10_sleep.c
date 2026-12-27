@@ -29,6 +29,7 @@ static void s10_sleep_wr(uint32_t address, uint32_t value);
 SYSCTL_DECL(_kern_hakios);                      /* battery.c */
 extern bool hakios_sec_keys_power_down(void);   /* sec_keys.c */
 extern bool hakios_sleep_asked;                 /* iokit/Kernel/GenericARMPE.cpp, for the root domain */
+extern bool (*hakios_sleep_key)(void);          /* ufs.c: the power button, while it writes the volume before a sleep */
 extern int hakios_system_sleep(void);           /* ... which it asks for the sleep; 0 or an IOReturn */
 
 static volatile uint8_t *pmu, *intr;
@@ -155,6 +156,7 @@ hakios_s10_sleep_init(void)
 		powered |= (uint32_t)s10_core_powered(n) << n;
 	}
 	psci_sleep_board = &s10_sleep_board;
+	hakios_sleep_key = hakios_sec_keys_power_down;
 	hakios_say("s10_sleep: syssleep=%u: %s; cores powered 0x%02x, requests 0x%08x\n", on,
 	    on == 2 ? "only sysctl kern.hakios.sleep=N" : "when powerd asks", powered, s10_sleep_rd(S10_GRP2_ENABLE));
 }

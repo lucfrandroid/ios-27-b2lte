@@ -59,6 +59,8 @@ struct cp_link {
 	uint8_t *ipc, *spare;                   /* mapped not cached: all of it, and PKT_MAPPED of it */
 	struct cp_ring { uint32_t rp, wp, sizes, data; } ring[CP_CHANNELS][2];  /* offsets from ipc */
 	uint32_t frames, refused;
+	uint32_t otp[2];                        /* this chip's, for the modem's converter: cp_before_end() */
+	uint8_t number;                         /* of our last message */
 	uint8_t frame[CP_FRAME];
 };
 
@@ -317,16 +319,82 @@ cp_ipc_read(const uint8_t *p, uint32_t n, struct cp_ipc *m)
 #include "s10_cp_rfs.h"
 
 /*
+ * What LOS shmem_init_comm() puts in the shared memory before INIT_END: the table of the processor's speeds the modem may ask
+ * for, here with none in it, as Samsung's own is without CONFIG_ECT (we answer no such request); and 28 bits of the chip's OTP
+ * for the modem's converter (CONFIG_CP_ETDAC_OTP_WA, which this phone's kernels have).
+ */
+static void
+cp_before_end(struct cp_link *l)
+{
+	static const char table[40] = "CT0\0\4\0\0\0CL0\0\0\0\0\0CL1\0\0\0\0\0MIF\0\0\0\0\0INT";
+	uint32_t word;
+
+	for (uint32_t i = 0; i < sizeof(table); i += 4) {
+		memcpy(&word, table + i, 4);
+		cp_set_word(l->ipc + RINGS_END + i, word);
+	}
+	cp_set_word(l->ipc + SBD_AT - 8, 0xEDAC);
+	cp_set_word(l->ipc + SBD_AT - 4, (l->otp[1] & 0xFFF) << 16 | l->otp[0] >> 16);
+}
+
+/* one message, and what may be said of an answer: never a number that names the phone, its owner, a network or a place */
+static bool
+cp_ask(struct cp_link *l, uint8_t group, uint8_t index, const uint8_t *data, uint32_t n)
+{
+	uint8_t m[16] = { (uint8_t)(7 + n), 0, ++l->number, 0, group, index, 2 };     /* 2: a question, which changes nothing */
+
+	if (n > sizeof(m) - 7) {
+		return false;
+	}
+	if (n != 0) {
+		memcpy(m + 7, data, n);
+	}
+	return cp_send(l, CH_IPC0, m, 7 + n);
+}
+
+/*
+ * SIM state; registration: kind of network, domain, state (its area and cell come after them: left out); signal; power; which
+ * message was refused. Places: this phone's libsec-ril.so, IpcRxSecPinStatus, IpcRxNetRegState, IpcRxPwrState; the signal's and
+ * the refusal's: Jesvi's live-modem.c and notes, on the S20
+ */
+static void
+cp_told(uint32_t t, const struct cp_ipc *m)
+{
+	static const struct { uint8_t group, index, bytes; const char *name; } known[] = { { 5, 1, 2, "SIM state" },
+		{ 8, 5, 3, "registration" }, { 7, 6, 1, "signal, -dBm" }, { 1, 7, 1, "power" }, { 0x80, 1, 5, "answer to" } };
+	const char *name = "message";
+	char hex[16] = "";
+	uint32_t shown = 0;
+
+	for (unsigned i = 0; i < sizeof(known) / sizeof(known[0]); i++) {
+		if (m->group == known[i].group && m->index == known[i].index) {
+			name = known[i].name;
+			shown = known[i].bytes < m->n ? known[i].bytes : m->n;
+		}
+	}
+	for (uint32_t i = 0; i < shown; i++) {
+		hex[i * 3] = ' ';
+		hex[i * 3 + 1] = "0123456789abcdef"[m->data[i] >> 4];
+		hex[i * 3 + 2] = "0123456789abcdef"[m->data[i] & 0xF];
+	}
+	cp_say("s10_cp: talk: %u ms: %s %02x %02x type %u, %u bytes%s\n", t, name, m->group, m->index, m->type, m->n, hex);
+}
+
+/*
  * From the end of the boot words on, for ms at most: the handshake, then the modem's files served and its messages counted.
  * A message's contents are never said: they may name the phone, its owner or a network. Only files are answered.
- * go: INIT_END is said, after which the modem works by itself, its radio too (Jesvi, on the S20). Without it the talk stops
- * short of that. *state: how far it went. True: the modem did not say that it crashed.
+ * CP_END: INIT_END is said, after which the modem works by itself, its radio too (Jesvi, on the S20); CP_HOLD stops short of
+ * that. CP_ASK: also, every 10 s once it is on, three questions: the SIM's state, the registration for calls and for data.
+ * *state: how far it went. True: the modem did not say that it crashed.
  */
-enum cp_talk { TALK_NOTHING, TALK_RINGS, TALK_UP };
+enum cp_talk { TALK_NOTHING, TALK_RINGS, TALK_UP, TALK_ON };
+enum cp_much { CP_HOLD, CP_END, CP_ASK };
 
 static bool
-cp_talk(struct cp_link *l, struct cp_files *files, uint32_t ms, bool go, enum cp_talk *state)
+cp_talk(struct cp_link *l, struct cp_files *files, uint32_t ms, enum cp_much much, enum cp_talk *state)
 {
+	uint32_t asked = 0;
+
 	*state = TALK_NOTHING;
 	for (uint32_t t = 0; t < ms && !cp_given_up(); t++, cp_wait_ms(1)) {
 		if ((cp_rd(CP_BOX, BOX_PENDING) & 1u << 16) != 0) {
@@ -359,8 +427,9 @@ cp_talk(struct cp_link *l, struct cp_files *files, uint32_t ms, bool go, enum cp
 					cp_set_word(l->ipc, IPC_MAGIC);
 					cp_set_word(l->ipc + 4, 1);
 				}
-				*state = TALK_UP;
-				if (go) {
+				*state = *state == TALK_ON ? TALK_ON : TALK_UP;
+				if (much != CP_HOLD) {
+					cp_before_end(l);
 					cp_tell(0xC2);
 				}
 			}
@@ -383,8 +452,19 @@ cp_talk(struct cp_link *l, struct cp_files *files, uint32_t ms, bool go, enum cp
 				if (ch == CH_FILES) {
 					cp_files_take(files, l, l->frame, n);
 				} else if ((ch == CH_IPC0 || ch == CH_IPC0 + 1) && cp_ipc_read(l->frame, n, &m)) {
-					cp_say("s10_cp: talk: %u ms: message %02x %02x type %u, %u bytes\n", t, m.group, m.index, m.type, m.n);
+					cp_told(t, &m);
+					if (m.group == 1 && m.index == 1 && *state == TALK_UP) {
+						*state = TALK_ON;       /* PWR_UP: it takes messages from here on */
+						asked = t;
+					}
 				}
+			}
+		}
+		if (much == CP_ASK && *state == TALK_ON && t - asked >= 10000) {
+			asked = t;
+			if (!cp_ask(l, 5, 1, NULL, 0) || !cp_ask(l, 8, 5, (const uint8_t *)"\xFF\x02", 2) ||
+			    !cp_ask(l, 8, 5, (const uint8_t *)"\xFF\x03", 2)) {
+				cp_say("s10_cp: talk: a question does not go\n");
 			}
 		}
 	}

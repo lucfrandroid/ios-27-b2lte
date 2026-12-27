@@ -162,8 +162,24 @@ none by the name "S5000". The path taken here is its "ss310" one, over shared me
 It can transmit in that time as in 2b, though nothing asks it to. Code: `drivers/board/s10_cp_ipc.h`, `s10_cp_rfs.h`; tested only
 against a modem played by `workbench/s10_cp_ipc_test.c`.
 
-**To do D, three things are missing:** `true` in place of `false` in `talk()` for INIT_END; the settings, from `nv_data.bin`, which needs the
-owner's yes; a review.
+## Step 2d: `s10_cp=5`, `6`, `7` (written, not run)
+
+Each needs the owner's yes. `kern.hakios.cp=N`; 6 and 7 take the place of 3 and 4, once per start of the phone.
+
+| N | What it does | Transmits | SIM |
+| --- | --- | --- | --- |
+| 5 | Reads `nv_data.bin` out of EFS into memory, **read only**, checks the sum Samsung keeps beside it, forgets it. The modem stays off | no | no |
+| 6 | Starts the modem with these settings, says INIT_END, listens for 20 s | **yes, assumed** | no |
+| 7 | The same for 60 s, and asks three things every 10 s: SIM state, registration for calls, for data | **yes, assumed** | **yes** |
+
+6 and 7 refuse without whole settings: without its calibration nobody knows how the modem transmits. Before INIT_END they leave what
+Samsung's kernel leaves in the shared memory (LOS `shmem_init_comm()`): a table of speeds, empty here, and 28 bits of the chip's OTP for the
+modem's converter. The log shows a message's group, index, type and length, and of five known ones the first bytes: SIM state, kind and
+state of registration, signal, power, refusals. Never the area or the cell, which come after.
+
+Good signs: 5, `their sum is good`. 6, `PWR_UP: it is on`. 7, `registration` and `signal`.
+
+The reader of EFS (`s10_cp_efs.h`) was tested on made-up file systems only, two of them made by `mke2fs`. EFS has not been opened.
 
 ## What others have: custom ROMs, open projects
 
@@ -211,15 +227,15 @@ present. None of it is documented. To answer it, a modem of that kind would have
 
 ## The quickest road
 
-Working time of an agent and the owner's tests, if nothing blocks. These are guesses; the code of A and C exists, and D's but for the settings.
+Working time of an agent and the owner's tests, if nothing blocks. These are guesses; the code of A to E exists.
 
 | Step | What the owner sees | SIM | It transmits | Estimate |
 | --- | --- | --- | --- | --- |
 | A. `s10_cp=3`, the first start | log lines: runs, stops | no | should not, could | **done** |
 | B. `cbd` and `libsec-ril.so` copied, read | nothing | no | no | **done** |
 | C. `s10_cp=4`: the boot words; its message INIT_START | a log line | no | should not, could | written, to be tested |
-| D. Settings given from RAM, files server, rings; INIT_END | its version, "no SIM" | no | **yes, from here on**: the S20's did by itself | 1 to 2 weeks. **Needs the owner's yes for `nv_data.bin`** |
-| E. SIM and registration | the operator is found | **yes** | yes | 3 to 7 days |
+| D. `s10_cp=5`, `6`: settings given from RAM, files server, rings; INIT_END | its version, "no SIM" | no | **yes, from here on**: the S20's did by itself | written, to be tested. **Needs the owner's yes for `nv_data.bin`** |
+| E. `s10_cp=7`: SIM and registration | the operator is found | **yes** | yes | written, to be tested |
 | F. One text received | the text, in a small tool | yes | yes | 1 day if the operator delivers it this way; else later, over IMS |
 | G. Data connection, `en1` | a page loads with Wi-Fi off | yes | yes | 1 to 2 weeks |
 | H. Texts in Messages, sending | Messages works | yes | yes | 1 to 2 weeks |
@@ -240,6 +256,19 @@ sends JSON instead, and which of the two this one takes is not settled):
 | `0d 1b` set, data profile | 203 |
 | `0d 25` set, list of profiles | 327 |
 | `0d 09` notice, addresses | connection at 7, which are given at 8 (2 bytes), IPv4 address at 0xA, two DNS at 0xE and 0x12, MTU at 0x9F |
+
+## After `s10_cp=7`: the shortest road to a page and a text
+
+Every message below exists in this phone's library; the order is the S20's. None is written yet.
+
+1. **The modem stays on.** A thread in the kernel serves rings and files; a daemon reads and writes messages on `/dev/hakios-cp`.
+2. **Attach:** `0d 14` set (337 bytes: APN, IPv4 or both, no password), then `0d 03` set (10).
+3. **Connection:** `0d 01` set (149), `0d 04` set (248); the answer is the notice `0d 09` with address, DNS and MTU.
+4. **Packets:** to the modem on the ring of channel 10 (the S20's modem took them there, not on 11's); from it by the packet engine, version 1.
+   Then `en1` by `drivers/board/cell.c`, which takes an address, a mask, a gateway, two DNS and an MTU, IPv4 only.
+5. **A text:** answer `04 07` once, show `04 02`, acknowledge with `04 06`.
+
+What the owner must say then: the operator and its APN. Changing the operator's settings or the phone's bands is no part of it.
 
 ## Step 3: from INIT_START to an internet connection
 
@@ -266,6 +295,8 @@ The transport and the files server in the kernel (`drivers/board/s10_cp*.c`): th
 notice. SIM, registration and data in a daemon on `/dev/hakios-cp`, which can be restarted without the phone.
 
 ## Open questions
+
+More in [OPEN_QUESTIONS-modem.md](OPEN_QUESTIONS-modem.md).
 
 - Does the modem keep the phone from sleeping, and what does it draw? It asks for memory and bus speeds through words 5 to 7;
   HakiOS does not answer them.

@@ -17,9 +17,14 @@
  *   4            also, on kern.hakios.cp=4, in place of 3 and once too: past its boot code, by the two boot words that Samsung's
  *                own starter says, then the handshake up to the message before INIT_END, which is never said here; its
  *                requests for files answered from memory (s10_cp_ipc.h); off after half a minute at most, by the watchdog after 45 s
+ *   5            also, on kern.hakios.cp=5, the modem not touched: its settings, nv_data.bin, read out of EFS into memory, their
+ *                sum checked, and forgotten (s10_cp_efs.h). They hold the calibration and the IMEI: nothing of them is said
+ *   6            also, on kern.hakios.cp=6, in place of 3 and 4: with those settings, INIT_END said and the modem listened to
+ *                for 20 s. IT TRANSMITS as it does under Android, if it does as the Galaxy S20's. Nothing is asked of it
+ *   7            also, on kern.hakios.cp=7, in place of 6: for a minute, and asked for the SIM's state and its registration
  *
- * Without 3 no register is written, no secure call made and the modem not started. No partition is written; EFS, SEC_EFS and
- * CPEFS are not opened. Nothing that names the phone or its owner (IMEI, IMSI, ICCID) is in what is read here.
+ * Without 3 no register is written, no secure call made and the modem not started. No partition is ever written: what the modem
+ * writes in its settings is kept in memory and lost. Without 5 EFS is not opened; SEC_EFS and CPEFS never are.
  *
  * Facts from Samsung's modem_v1, mcu_ipc and cal-if (LineageOS android_kernel_samsung_exynos9820, GPL-2.0: read as data,
  * nothing copied) and from the phone's own device tree. The way on: Documentation/s10-modem-plan.md.
@@ -28,6 +33,7 @@
 #include <kern/thread.h>
 #include <kern/thread_call.h>
 #include <libkern/crc.h>
+#include <libkern/crypto/md5.h>
 #include <libkern/libkern.h>
 #include <machine/machine_routines.h>
 #include <pexpert/pexpert.h>
@@ -96,6 +102,25 @@ cp_given_up(void)
 #define cp_wait_ms(ms)  sleep_ms(ms)
 #define cp_say(...)     ((void)hakios_say(__VA_ARGS__))
 #include "s10_cp_ipc.h"
+
+static int
+cp_efs_read(uint64_t at, uint8_t *out, uint32_t n)
+{
+	return hakios_ufs_read_partition("efs", at, out, n, NULL);
+}
+
+static void
+cp_md5(const uint8_t *data, uint32_t n, const char *salt, uint32_t salt_n, uint8_t sum[16])
+{
+	MD5_CTX context;
+
+	MD5Init(&context);
+	MD5Update(&context, data, n);
+	MD5Update(&context, salt, salt_n);
+	MD5Final(sum, &context);
+}
+
+#include "s10_cp_efs.h"
 
 /* all of it is mapped once: the mapping cannot be undone */
 static uint8_t *
@@ -269,18 +294,38 @@ look_window(uint8_t *buffer, const struct cp_toc_entry *entry, unsigned n)
 	}
 }
 
+/* the modem's settings in memory, wiped before it is given back: they name the phone. NULL: none, or not whole */
+static uint8_t *
+settings_get(void)
+{
+	uint8_t *nv = kalloc_data(CP_NV_BYTES, Z_WAITOK | Z_ZERO);
+	struct cp_efs *e = kalloc_data(sizeof(*e), Z_WAITOK | Z_ZERO);
+	bool good = nv != NULL && e != NULL && cp_settings_read(e, nv);
+
+	if (e != NULL) {
+		(void)memset_s(e, sizeof(*e), 0, sizeof(*e));
+	}
+	kfree_data(e, sizeof(*e));
+	if (!good && nv != NULL) {
+		(void)memset_s(nv, CP_NV_BYTES, 0, CP_NV_BYTES);
+		kfree_data(nv, CP_NV_BYTES);
+	}
+	return good ? nv : NULL;
+}
+
 /*
- * The settings' place blank (all ones, as Samsung's cbd leaves it for a phone without any): what an earlier start of the phone
- * left there is not to be taken for settings
+ * The settings' place: the phone's own, or blank (all ones, as Samsung's cbd leaves it for a phone without any): what an earlier
+ * start of the phone left there is not to be taken for settings
  */
 static bool
-clear_settings(uint8_t *window, const struct cp_toc_entry *entry, unsigned n, const uint32_t *at, const struct cp_toc_entry *const *part,
-    unsigned parts)
+place_settings(uint8_t *window, const struct cp_toc_entry *entry, unsigned n, const uint32_t *at, const struct cp_toc_entry *const *part,
+    unsigned parts, const uint8_t *settings)
 {
 	const struct cp_toc_entry *nv = cp_toc_find(entry, n, "NV");
 	uint32_t where = 0;
 
-	if (nv == NULL || !cp_load_offset(nv, cp_toc_find(entry, n, "BOOT"), 0, FIRMWARE_BYTES, &where) || ((where | nv->size) & 3) != 0) {
+	if (nv == NULL || !cp_load_offset(nv, cp_toc_find(entry, n, "BOOT"), 0, FIRMWARE_BYTES, &where) || ((where | nv->size) & 3) != 0 ||
+	    (settings != NULL && nv->size != CP_NV_BYTES)) {
 		return false;
 	}
 	for (unsigned i = 0; i < parts; i++) {
@@ -289,10 +334,16 @@ clear_settings(uint8_t *window, const struct cp_toc_entry *entry, unsigned n, co
 		}
 	}
 	for (uint32_t done = 0; done < nv->size; done += 4) {
-		*(volatile uint32_t *)(window + where + done) = UINT32_MAX;
+		uint32_t word = UINT32_MAX;
+
+		if (settings != NULL) {
+			memcpy(&word, settings + done, 4);
+		}
+		*(volatile uint32_t *)(window + where + done) = word;
 	}
 	__builtin_arm_dsb(0xf);
-	hakios_say("s10_cp: NV: %x bytes at %llx blank, no settings given\n", nv->size, WINDOW_PA + where);
+	hakios_say("s10_cp: NV: %x bytes at %llx %s\n", nv->size, WINDOW_PA + where,
+	    settings != NULL ? "filled with the phone's own settings" : "blank, no settings given");
 	return true;
 }
 
@@ -301,7 +352,7 @@ clear_settings(uint8_t *window, const struct cp_toc_entry *entry, unsigned n, co
  * S-Boot left at the start.
  */
 static bool
-load_sections(uint8_t *buffer, const struct cp_toc_entry *entry, unsigned n, uint32_t good, bool start)
+load_sections(uint8_t *buffer, const struct cp_toc_entry *entry, unsigned n, uint32_t good, bool start, const uint8_t *settings)
 {
 	const struct cp_toc_entry *boot = cp_toc_find(entry, n, "BOOT");
 	const struct cp_toc_entry *part[4] = { cp_toc_find(entry, n, "MAIN"), cp_toc_find(entry, n, "VSS"), boot, cp_toc_find(entry, n, "TOC") };
@@ -373,7 +424,7 @@ load_sections(uint8_t *buffer, const struct cp_toc_entry *entry, unsigned n, uin
 		    same ? "good" : "BAD");
 		whole &= same;
 	}
-	return whole && (!start || clear_settings(window, entry, n, at, part, parts));
+	return whole && (!start || place_settings(window, entry, n, at, part, parts, settings));
 }
 
 /* the firmware's own map, from RADIO: it must keep to the memory that look_ranges() saw free */
@@ -398,28 +449,42 @@ cp_watchdog(__unused thread_call_param_t a, __unused thread_call_param_t b)
 	hakios_say("s10_cp: WATCHDOG: the start hangs: the modem is %s\n", cp_stop() ? "off (PMU)" : "STILL ON: restart the phone");
 }
 
-/* past its boot code: s10_cp=4. What it needs is there before the modem starts */
+/* past its boot code: s10_cp=4 and more. What it needs is there before the modem starts */
+#define CHIP_PA         0x10000000ull   /* the chip's identity and OTP; LOS write_cp_etdac_otp_to_shmem(), both words */
+#define CHIP_OTP        0xA038u
 #define CP_FILES_ROOM   (CP_NV_BYTES / 2 + 64)  /* libsec-ril.so takes no request of more than half of them */
 
 static bool
-talk_ready(struct cp_link **link, struct cp_files *files)
+talk_ready(struct cp_link **link, struct cp_files *files, uint8_t *settings)
 {
+	volatile uint8_t *chip = (volatile uint8_t *)ml_io_map(CHIP_PA, 0x10000);
 	struct cp_link *l = kalloc_data(sizeof(*l), Z_WAITOK | Z_ZERO);
 
 	*link = l;
-	*files = (struct cp_files){ .nv = kalloc_data(CP_NV_BYTES, Z_WAITOK | Z_ZERO), .known = kalloc_data(CP_NV_BYTES / 8, Z_WAITOK | Z_ZERO),
+	*files = (struct cp_files){ .nv = settings != NULL ? settings : kalloc_data(CP_NV_BYTES, Z_WAITOK | Z_ZERO),
+		.known = kalloc_data(CP_NV_BYTES / 8, Z_WAITOK | Z_ZERO),
 		.in = kalloc_data(CP_FILES_ROOM, Z_WAITOK | Z_ZERO), .out = kalloc_data(CP_FILES_ROOM, Z_WAITOK | Z_ZERO), .room = CP_FILES_ROOM };
-	if (l == NULL) {
+	if (l == NULL || chip == NULL || files->known == NULL) {
 		return false;
 	}
+	if (settings != NULL) {
+		memset(files->known, 0xFF, CP_NV_BYTES / 8);
+	}
+	l->otp[0] = s10_rd(chip, CHIP_OTP);
+	l->otp[1] = s10_rd(chip, CHIP_OTP + 4);
 	l->ipc = (uint8_t *)(uintptr_t)block[CP_IPC];
 	l->spare = (uint8_t *)ml_io_map_wcomb(SPARE_PA, PKT_MAPPED);
-	return l->spare != NULL && files->nv != NULL && files->known != NULL && files->in != NULL && files->out != NULL;
+	return l->spare != NULL && files->nv != NULL && files->in != NULL && files->out != NULL;
 }
 
 static void
 talk_done(struct cp_link *l, struct cp_files *files)
 {
+	/* what it read and wrote names the phone */
+	(void)memset_s(l, sizeof(*l), 0, sizeof(*l));
+	(void)memset_s(files->nv, CP_NV_BYTES, 0, CP_NV_BYTES);
+	(void)memset_s(files->in, CP_FILES_ROOM, 0, CP_FILES_ROOM);
+	(void)memset_s(files->out, CP_FILES_ROOM, 0, CP_FILES_ROOM);
 	kfree_data(l, sizeof(*l));
 	kfree_data(files->nv, CP_NV_BYTES);
 	kfree_data(files->known, CP_NV_BYTES / 8);
@@ -427,26 +492,34 @@ talk_done(struct cp_link *l, struct cp_files *files)
 	kfree_data(files->out, CP_FILES_ROOM);
 }
 
-static void
-talk(struct cp_link *l, struct cp_files *files)
+static uint32_t
+talk_ms(unsigned level)
 {
-	static const char *const how_far[] = { "no INIT_START", "the rings, no PHONE_START", "PHONE_START: it is ready for INIT_END" };
+	return level >= 7 ? 60000 : level == 6 ? 20000 : level == 4 ? 10000 : 0;
+}
+
+static void
+talk(struct cp_link *l, struct cp_files *files, unsigned level)
+{
+	static const char *const how_far[] = { "no INIT_START", "the rings, no PHONE_START", "PHONE_START, not PWR_UP",
+		"PWR_UP: it is on" };
 	enum cp_talk state;
 	bool alive;
 
 	if (!cp_boot_words(l)) {
 		return;
 	}
-	/* INIT_END (true) is for when its settings are there: the owner's yes, and the review, come first */
-	alive = cp_talk(l, files, 10000, false, &state);
+	/* INIT_END only with the phone's own settings (s10_cp_thread): without calibration nobody knows how it transmits */
+	alive = cp_talk(l, files, talk_ms(level), level >= 7 ? CP_ASK : level == 6 ? CP_END : CP_HOLD, &state);
 	cp_look("after the talk");
 	hakios_say("s10_cp: talk: the end: %s%s; %u frames, %u refused; settings read %u, written %u, failed %u\n", how_far[state],
 	    alive ? "" : ", it says that it CRASHED", l->frames, l->refused, files->reads, files->writes, files->failed);
 }
 
 static void
-start_modem(const struct cp_toc_entry *entry, unsigned n, bool words)
+start_modem(const struct cp_toc_entry *entry, unsigned n, unsigned level, uint8_t *settings)
 {
+	const bool words = level >= 4;
 	thread_call_t watchdog = thread_call_allocate(cp_watchdog, NULL);
 	struct cp_start s = { .window = (uint32_t)WINDOW_PA, .state = cp_our_state(PHONE_REVISION, 1, PHONE_PANEL),
 		.words = words };
@@ -459,18 +532,21 @@ start_modem(const struct cp_toc_entry *entry, unsigned n, bool words)
 	block[CP_CFG] = (volatile uint8_t *)ml_io_map(AP2CP_CFG_PA, 0x1000);
 	block[CP_IPC] = (volatile uint8_t *)ml_io_map_wcomb(WINDOW_PA + IPC_AT, CP_IPC_BYTES);
 	if (watchdog == NULL || block[CP_CFG] == NULL || block[CP_IPC] == NULL ||
-	    (words && !talk_ready(&link, &files))) {
+	    (words && !talk_ready(&link, &files, settings))) {
 		hakios_say("s10_cp: start refused: nothing to watch it, no memory, or a block is not mapped\n");
+		if (settings != NULL) {
+			(void)memset_s(settings, CP_NV_BYTES, 0, CP_NV_BYTES);
+		}
 		return;
 	}
 	s.boot_size = cp_toc_find(entry, n, "BOOT")->size;
 	s.main_size = cp_toc_find(entry, n, "MAIN")->size;
-	clock_interval_to_deadline(words ? 45 : 15, NSEC_PER_SEC, &deadline);
+	clock_interval_to_deadline(words ? 35 + talk_ms(level) / 1000 : 15, NSEC_PER_SEC, &deadline);
 	thread_call_enter_delayed(watchdog, deadline);
 	end = cp_start(&s);
 	hakios_say("s10_cp: start: the end: %s\n", cp_end_name(end));
 	if (words && end == CP_BOOTED) {
-		talk(link, &files);
+		talk(link, &files, level);
 	}
 	/* false: it fired, and is done with the modem */
 	off = thread_call_cancel_wait(watchdog) ? cp_stop() : (s10_rd(block[CP_PMU], PMU_CP_STATUS) & 1) == 0;
@@ -488,13 +564,17 @@ static bool cp_busy, cp_started;
 static void
 s10_cp_thread(void *argument, __unused wait_result_t result)
 {
-	bool load = (uintptr_t)argument >= 2, start = (uintptr_t)argument >= 3;
+	const unsigned level = (unsigned)(uintptr_t)argument;
+	bool load = level >= 2, start = level >= 3;
 	uint32_t good = 0;
 	struct cp_toc_entry entry[CP_TOC_ENTRIES];
 	uint8_t *buffer = kalloc_data(CHUNK, Z_WAITOK);
+	uint8_t *settings = level >= 5 ? settings_get() : NULL;
 	unsigned n;
 
-	if (buffer != NULL) {
+	if (level >= 5 && (settings == NULL || level == 5)) {
+		hakios_say("s10_cp: done, the modem not started\n");
+	} else if (buffer != NULL) {
 		bool off = look_registers(), free = look_ranges();
 
 		n = look_radio(buffer, entry, &good);
@@ -502,19 +582,24 @@ s10_cp_thread(void *argument, __unused wait_result_t result)
 			look_window(buffer, entry, n);
 		} else if (off && free) {
 			if (!start) {
-				(void)load_sections(buffer, entry, n, good, false);
-			} else if (map_known(buffer, cp_toc_find(entry, n, "BOOT")) && load_sections(buffer, entry, n, good, true)) {
+				(void)load_sections(buffer, entry, n, good, false, NULL);
+			} else if (map_known(buffer, cp_toc_find(entry, n, "BOOT")) && load_sections(buffer, entry, n, good, true, settings)) {
 				/* once: EL3 may keep that memory shut from now on */
 				cp_started = true;
-				start_modem(entry, n, (uintptr_t)argument == 4);
+				start_modem(entry, n, level, settings);
+				settings = NULL;        /* wiped there */
 			}
 		} else {
 			hakios_say("s10_cp: load refused: %s\n", off ? "its memory is not free" : "the modem is not off");
 		}
-		kfree_data(buffer, CHUNK);
 		hakios_say("s10_cp: done, %s\n", cp_started ? "the modem started and stopped" : load ? "the modem not started" :
 		    "nothing written, the modem not started");
 	}
+	if (settings != NULL) {
+		(void)memset_s(settings, CP_NV_BYTES, 0, CP_NV_BYTES);
+		kfree_data(settings, CP_NV_BYTES);
+	}
+	kfree_data(buffer, CHUNK);
 	__sync_lock_release(&cp_busy);
 }
 
@@ -529,7 +614,7 @@ cp_sysctl SYSCTL_HANDLER_ARGS
 	if (error != 0 || !changed) {
 		return error;
 	}
-	if (value < 1 || value > 4 || (uint32_t)value > cp_level) {
+	if (value < 1 || value > 7 || (uint32_t)value > cp_level) {
 		return ENOTSUP;
 	}
 	if (__sync_lock_test_and_set(&cp_busy, true)) {
@@ -549,7 +634,7 @@ cp_sysctl SYSCTL_HANDLER_ARGS
 	return 0;
 }
 SYSCTL_PROC(_kern_hakios, OID_AUTO, cp, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, 0, 0, cp_sysctl, "I",
-    "1: look at the modem, read only (boot-arg s10_cp=1); 2: its firmware copied into its memory, not started (s10_cp=2); 3: the modem started, listened to and switched off (s10_cp=3); 4: the same past its boot code (s10_cp=4)");
+    "1: look at the modem, read only (boot-arg s10_cp=1); 2: its firmware copied into its memory, not started (s10_cp=2); 3: the modem started, listened to and switched off (s10_cp=3); 4: the same past its boot code (s10_cp=4); 5: its settings read from EFS and checked, the modem not touched (s10_cp=5); 6: the modem started with them for 20 s: IT TRANSMITS (s10_cp=6); 7: for a minute, asked for SIM and registration (s10_cp=7)");
 
 void
 hakios_s10_cp_init(void)
@@ -562,11 +647,14 @@ hakios_s10_cp_init(void)
 	 * mailbox, whether its memory is free, the RADIO partition's table and CRCs; 2 also, on kern.hakios.cp=2, MAIN and VSS copied
 	 * from RADIO into the modem's memory and read back, the modem not started; 3 also, on kern.hakios.cp=3, once per start of the
 	 * phone, the modem STARTED, listened to for 7 s at most and switched off: it could transmit in that time; 4 also, on
-	 * kern.hakios.cp=4, in place of 3: past its boot code, up to INIT_END, which is not said, half a minute at most
+	 * kern.hakios.cp=4, in place of 3: past its boot code, up to INIT_END, which is not said, half a minute at most;
+	 * 5 also, on kern.hakios.cp=5: its settings read from EFS (read only) and checked, the modem not touched; 6 also, on
+	 * kern.hakios.cp=6, in place of 3: started with them, INIT_END said, 20 s: IT TRANSMITS; 7 also, on kern.hakios.cp=7, in place
+	 * of 6: for a minute, asked for the SIM's state and the registration
 	 */
 	if (!PE_parse_boot_argn("s10_cp", &on, sizeof(on)) || on == 0 || b == NULL || b->name == NULL || strcmp(b->name, "beyond1lte") != 0) {
 		return;
 	}
 	cp_level = on;
-	hakios_say("s10_cp: s10_cp=%u: sysctl kern.hakios.cp=1 looks at the modem%s\n", on, on >= 3 ? ", 2 loads it, 3 (and 4 with s10_cp=4) STARTS it for a few seconds" : on >= 2 ? ", 2 loads it, not started" : "");
+	hakios_say("s10_cp: s10_cp=%u: sysctl kern.hakios.cp=1 looks at the modem%s\n", on, on >= 3 ? ", 2 loads it, 3 STARTS it (4, 6 and 7 too, if s10_cp is as high), 5 reads its settings" : on >= 2 ? ", 2 loads it, not started" : "");
 }

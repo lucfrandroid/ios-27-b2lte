@@ -140,6 +140,8 @@ run s10_cp_calc_test "$HERE/s10_cp_calc_test.c"
 run s10_cp_start_test "$HERE/s10_cp_start_test.c"
 # ... then the rings, the handshake and the files (drivers/board/s10_cp_ipc.h, s10_cp_rfs.h)
 run s10_cp_ipc_test "$HERE/s10_cp_ipc_test.c"
+# ... and its settings out of an ext4 (drivers/board/s10_cp_efs.h)
+run s10_cp_efs_test "$HERE/s10_cp_efs_test.c"
 # ... and its library for VideoToolbox, on a Mac (components/video/inject_video.c)
 if [ "$(uname)" = Darwin ]; then
 	run video_decoder_test -Wno-four-char-constants -fobjc-arc -framework Foundation -framework CoreMedia -framework CoreVideo \

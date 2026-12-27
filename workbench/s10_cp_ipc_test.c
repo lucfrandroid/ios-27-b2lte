@@ -173,7 +173,7 @@ cp_wait_ms(uint32_t ms)
 #include "../drivers/board/s10_cp_start.h"
 #include "../drivers/board/s10_cp_ipc.h"
 
-static struct cp_link l;
+static struct cp_link l = { .otp = { 0x1234FFFF, 0xFFFFFBCD } };
 static struct cp_files files;
 
 static uint32_t
@@ -194,6 +194,36 @@ request(uint8_t *q, uint8_t command, uint32_t at, uint32_t bytes, const uint8_t 
 
 static uint8_t settings[40000];
 
+static bool asking;
+static uint32_t asked;
+
+/* the third start: a modem that comes on, and is asked */
+static void
+script_asked(uint32_t t)
+{
+	static const uint8_t power_up[] = { 8, 0, 1, 0, 1, 1, 3, 0xAD }, sim[] = { 9, 0, 2, 0, 5, 1, 3, 0x82, 0 };
+	/* its last bytes would be the place */
+	static const uint8_t place[] = { 19, 0, 3, 0, 8, 5, 3, 4, 3, 2, 0, 0xCA, 0xFE, 0xCA, 0xFE, 0xCA, 0xFE, 0xCA, 0xFE };
+	static const uint8_t questions[3][9] = { { 7, 0, 1, 0, 5, 1, 2 }, { 9, 0, 2, 0, 8, 5, 2, 0xFF, 2 }, { 9, 0, 3, 0, 8, 5, 2, 0xFF, 3 } };
+
+	if (t == 5 || t == 10) {
+		modem_says(t == 5 ? 0xC1 : 0xC8);
+	} else if (t == 100) {
+		say(235, 0xF8, power_up, sizeof(power_up), sizeof(power_up) + 4);
+		say(235, 0xF8, sim, sizeof(sim), sizeof(sim) + 4);
+		say(235, 0xF8, place, sizeof(place), sizeof(place) + 4);
+	} else if (t > 10) {
+		struct seen r = find(235, 0);
+
+		for (; *r.rp != *r.wp; *r.rp = (uint16_t)((*r.rp + 1u) % r.count), asked++) {
+			const uint8_t *f = ipc + word(r.addresses + *r.rp * 4u), *q = questions[asked % 3];
+
+			assert(t > 10000 && f[1] == 235 && f[2] == q[0] + 4 && f[4] == q[0] && f[6] == asked + 1 && f[7] == 0);
+			assert(memcmp(f + 8, q + 4, q[0] - 4u) == 0);
+		}
+	}
+}
+
 static void
 script(uint32_t t)
 {
@@ -202,6 +232,10 @@ script(uint32_t t)
 	static const uint8_t message[] = { 11, 0, 1, 0, 0x0A, 2, 2, 'S', 'E', 'C', 'R' };
 	uint32_t n = 0;
 
+	if (asking) {
+		script_asked(t);
+		return;
+	}
 	switch (t) {
 	case 5:
 		modem_says(0xC1);
@@ -271,10 +305,10 @@ main(void)
 	booting = false;
 	now = 0;
 	/* first without INIT_END: it is never said */
-	assert(cp_talk(&l, &files, 12, false, &state) && state == TALK_UP && tells == 1);
+	assert(cp_talk(&l, &files, 12, CP_HOLD, &state) && state == TALK_UP && tells == 1);
 	memset(ipc, 0, 0x300000);
 	tells = now = 0;
-	assert(!cp_talk(&l, &files, 1000, true, &state) && state == TALK_UP);
+	assert(!cp_talk(&l, &files, 1000, CP_END, &state) && state == TALK_UP);
 	assert(tells == 3 && told[2] == 0xC2);
 
 	/* no two buffers meet, and none leaves the memory */
@@ -302,8 +336,20 @@ main(void)
 	assert(cp_get(g) == 14 && g[4] == FILE_OPEN && cp_get(g + 6) == UINT32_MAX && cp_get(g + 10) == 2);
 	assert(g + 14 == got + got_n && files.reads == 3 && files.writes == 2 && files.failed == 2);
 
-	assert(l.refused == 2 && strstr(lines, "message 0a 02 type 2, 4 bytes") != NULL);
+	assert(l.refused == 2 && strstr(lines, "message 0a 02 type 2, 4 bytes\n") != NULL);
+	/* what the modem finds before INIT_END: the speeds it may ask for, none; its converter's bits of the OTP */
+	assert(memcmp(ipc + 40, "CT0\0\4\0\0\0CL0\0\0\0\0\0CL1\0\0\0\0\0MIF\0\0\0\0\0INT\0\0\0\0\0", 40) == 0);
+	assert(word(0x7F8) == 0xEDAC && word(0x7FC) == 0x0BCD1234);
 	assert(strstr(lines, "SECR") == NULL && strstr(lines, "FLL") == NULL && strstr(lines, "its own log") == NULL);
+
+	/* a start with questions: none before PWR_UP, then three every 10 s; of the answers, only what names nobody */
+	memset(ipc, 0, 0x300000);
+	asking = true;
+	lines[0] = 0;
+	tells = now = 0;
+	assert(cp_talk(&l, &files, 25000, CP_ASK, &state) && state == TALK_ON && asked == 6);
+	assert(strstr(lines, "registration 08 05 type 3, 12 bytes 04 03 02\n") != NULL && strstr(lines, "SIM state 05 01 type 3, 2 bytes 82 00\n") != NULL);
+	asking = false;
 
 	/* a modem that reads nothing: 15 frames, then no more, and no hang */
 	files_wait = true;

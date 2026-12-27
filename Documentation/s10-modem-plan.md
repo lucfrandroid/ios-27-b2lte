@@ -3,7 +3,8 @@
 Steps 1 and 2a (`s10_cp=1`, read only; `s10_cp=2`, the firmware copied into the modem's memory) have run on the phone (boot-hw61,
 boot-hw63). Step 2b (`s10_cp=3`, the first start) has run once, on boot-hw64: **the modem's
 boot code runs, and the modem switches off again**. Step 2c (`s10_cp=4`, past its boot code) ran on
-boot-hw69 with a mistake of ours, then corrected on boot-hw72: **the modem does not read the first boot word**. Why is open.
+boot-hw69 with a mistake of ours, then corrected on boot-hw72: **the modem does not read the first
+boot word**, because we never told it to go on. Corrected; the correction has **not** run.
 
 Sources: **LOS** LineageOS android_kernel_samsung_exynos9820, `drivers/misc/modem_v1`, `mcu_ipc`, `cal-if` (GPL-2.0: facts
 only, no code); **DT** the phone's own device tree; **LOG** the phone's own kernel log under Samsung's kernel; **S20** Jesvi's
@@ -112,7 +113,7 @@ shared memory it says nothing for 5 s, as expected without the boot words; off a
 | 4 | The mailbox's 64 words cleared; word 2: active, revision, slots, panel | `modem_ctrl_s5000ap.c` `init_mailbox_regs()`, `s5000ap_on()` |
 | 5 | `AP2CP_CFG` (0x15020000) = 1: its processor runs | `s5000ap_on()`; the address: DT |
 | 6 | Wait 2 s for a boot state in word 3 | `s5000ap_boot_on()` |
-| 7 | The rings emptied, "BOOT" at + 0xB200000; wait 5 s for a message in word 1 | `shmem_start_download()` |
+| 7 | The rings emptied, "BOOT" at + 0xB200000, then word 2 bit 1 (our status 1); wait 5 s for a message in word 1 | `shmem_start_download()`, `s5000ap_modem_boot_confirm()`: one ioctl |
 | 8 | Always: interrupt 1, 10 ms, PMU + 0x3020 bit 16, + 0x3000 bit 0 to 0, wait for + 0x3004 bit 0 to be 0 | `s5000ap_off()` |
 
 A watchdog does step 8 after 15 s if the sequence hangs. Nothing is answered to the modem. The log gets its state, its
@@ -141,30 +142,27 @@ which has all of these numbers, and LOS `link_device_memory.h`. The modem never 
 
 **Second run, boot-hw72, the right ring: the word is not read.** Head 8, tail 0 after 8 s, nothing raised, its state still 2.
 
-Compared with the machine code of the Android kernel this phone ran (`shmem_security_request`, `s5000ap_on`, `s5000ap_boot_on`,
-`shmem_start_download`, `shmem_send`, `xmit_udl`, `shm_probe`, the four PMU sequences):
+**Why, read in the modem's own boot code** (BOOT of this phone's RADIO, CRC 14a24dbe, 8 KB of ARM code; facts only, never
+committed). What it does, in order:
 
-| | Samsung | Here |
-| --- | --- | --- |
-| PMU: CP_CTRL_S bit 3, 0x3000, 0x3004, 0x3024 | same registers, values and order | the same |
-| Mailbox cleared, word 2, AP2CP_CFG = 1, wait for a state | the same; word 2 bit 17 only if the log in RAM is on | the same, bit 17 at 0 |
-| Heads and tails to 0, then "BOOT" at 0 | the same; the word at 4 (access) is not written, no interrupt raised | the same |
-| Boot word: 8 bytes at 0x3000, head to 8 | no interrupt | the same |
-| Shared memory at 0xF0000000 + 0xB200000 | the firmware's map, and the device tree says the same | the same |
-| Base and size of the modem's memory for EL3 | the arguments of the mode 0 request | the same; those functions write no other base register |
-| **When it is powered** | **in the first security request, the mode 2 one, before the sections are written** | **after they are written** |
-| **Mode 2** | **(2, 0, 0), before the sections** | **left out** |
-| The table (TOC) at + 0x8000 | cbd does not write it | written |
+1. Clocks, then a few lines of text on its serial port, copied at + 0xC00 of the shared memory (a count, then up to 500 characters).
+2. It clears then sets bit 1 of word 3. This is our "state 2": it is live, and it means "waiting for you".
+3. **It waits, without end, for bit 1 of word 2, our status.** We never set it: this is where it stood on hw64, hw69 and hw72.
+4. It reads the word at 0 of the shared memory, **once**: "BOOT" goes on, "PMUD" is the way to a crash dump, anything else stops it.
+5. It takes the word at 32 (head of the ring from it) as where to write next, wipes BOOT in the main memory (it runs from its own), then polls head
+   24 against tail 28 of the ring to it, buffer 0x3000. It wants 0x900D, answers 0xA00D at 0x200000, head 32, with 0x83 in word 1 and
+   an interrupt; then 0x9F00, 0xAF00.
+6. It jumps to MAIN, 0x40010000.
 
-What mode 2 does is inside EL3; no source here shows it, so it stays out. 0x50000000 plays no part before INIT_START.
-State 2 is no leftover: word 3 was 0 with the modem off, and we clear it before AP2CP_CFG, so it was said after that. Whether before
-or after AP2CP_CFG = 1 was not logged; it is now.
+It sees the shared memory at 0x4B200000: its 0x40000000 is our 0xF0000000, so ours at + 0xB200000 is the same place. It never
+looks at the word at 4 (access), nor at 0x50000000, and nothing in it depends on mode 2 or on when the power came.
 
-**What settles it** is the modem's own boot code, 8 KB of RADIO, which nobody here has read: `s10_cp_boot=1` puts it in the log
-of `kern.hakios.cp=1`, read only, the modem not started. That log holds Samsung's code: never committed or shared.
-`s10_cp=4` now also compares the 5 MB of shared memory before and after: how many words the modem changed, and where. The
-modem's own memory is not read after EL3's check: Samsung's kernel asks for it with another request first (mode 1), so EL3
-may have shut it.
+Samsung's kernel sets that bit in the ioctl DL_START, right after `shmem_start_download()`, with a second call,
+`s5000ap_modem_boot_confirm()`: seen in the machine code of the kernel this phone ran. We had missed that second call. The other
+registers, values and their order are the same as ours there; it differs in the power and the mode 2 request, which it makes before the
+sections are written. BOOT does not care; whether MAIN does is not known.
+
+**What the next run shows:** MAIN runs for the first time. The log has what BOOT printed, then the two answers.
 
 Read in this phone's own `cbd` (from its VENDOR, build of 2021-12-31): facts only, nothing copied. It knows several modems and
 none by the name "S5000". The path taken here is its "ss310" one, over shared memory: this phone's `init.baseband.rc` starts

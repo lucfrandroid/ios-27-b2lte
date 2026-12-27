@@ -293,8 +293,12 @@ main(void)
 		settings[i] = (uint8_t)(i * 7 + i / 256);
 	}
 	booting = true;
+	/* its text: a count that is too large, a line, what cannot be printed, no end */
+	memcpy(ipc + 0xC00, "\xFF\xFF\0\0Mode=\x01!\nReady", 17);
+	memset(ipc + 0xC04 + 500, 'Z', 8);
 	assert(cp_boot_words(&l) && word(24) == 16 && word(28) == 16 && word(32) == 16 && word(36) == 16);
 	assert(strstr(lines, "answer a00d") != NULL && strstr(lines, "answer af00") != NULL && strstr(lines, "NOT read") == NULL);
+	assert(strstr(lines, "| Mode=!\n") != NULL && strstr(lines, "| Ready") != NULL && strstr(lines, "Z") == NULL);
 	wrong = 1;
 	assert(!cp_boot_words(&l) && word(24) == 24);
 	deaf = true;
@@ -365,16 +369,6 @@ main(void)
 	assert(files.have == 0);
 	cp_files_take(&files, &l, (const uint8_t *)"\x05\0\0\0\x01\x01", 6);
 	assert(files.have == 0);
-	/* what changed in the rings' memory: ours is left out, theirs is said by its place alone */
-	{
-		static uint8_t was[0x4000] __attribute__((aligned(4))), is[0x4000] __attribute__((aligned(4)));
-
-		is[0] = is[24] = is[39] = is[0x3000] = is[0x300F] = 1;
-		assert(cp_changes(is, was, sizeof(is)) == 0);
-		is[4] = is[40] = is[0x3010] = 0x5A;
-		lines[0] = 0;
-		assert(cp_changes(is, was, sizeof(is)) == 3 && strstr(lines, "+ 3010 is not") != NULL && strstr(lines, "5a") == NULL);
-	}
 	puts("s10_cp_ipc: good");
 	return 0;
 }

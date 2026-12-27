@@ -22,6 +22,8 @@
 #define BOX_THEIRS      0x28u           /* INTSR1: what we raised and it has not cleared */
 #define CP_IPC_BYTES    0x500000u       /* the firmware's map, .IPC */
 #define CP_SPARE_BYTES  0x1600000u      /* and .ZMC */
+#define BOOT_TEXT       0xC00u          /* cp_boot_text(); the rings' description comes over it later */
+#define BOOT_TEXT_MOST  500u
 #define SBD_AT          0x800u          /* DESC_RGN_OFFSET */
 #define SBD_BUFFERS     0x10000u        /* BUFF_RGN_OFFSET */
 #define SBD_MOST        32u             /* MAX_LINK_CHANNELS */
@@ -164,25 +166,28 @@ cp_look(const char *when)
 }
 
 /*
- * Whether the modem wrote anything in the rings' memory since the copy: how many words, and where the first ones are, never
- * what they hold. Ours are left out: the magic, the heads and tails, the boot words' two frames.
+ * What the modem's boot code printed: it keeps its first 500 characters at + 0xC00, their count then the text (read in the code
+ * itself). Its build date, the chip's version and letters for its steps; nothing that names a phone.
  */
-static uint32_t
-cp_changes(const uint8_t *now, const uint8_t *before, uint32_t bytes)
+static void
+cp_boot_text(void)
 {
-	uint32_t changed = 0;
+	uint32_t n = cp_rd(CP_IPC, BOOT_TEXT), used = 0;
+	char line[81];
 
-	for (uint32_t at = 0; at < bytes; at += 4) {
-		if (*(const volatile uint32_t *)(const void *)(now + at) == *(const uint32_t *)(const void *)(before + at) || at == 0 ||
-		    (at >= 8 && at < RINGS_END) || (at >= RAW_UP && at < RAW_UP + 16)) {
-			continue;
+	cp_say("s10_cp: its boot code printed %u characters\n", n);
+	for (uint32_t i = 0; i < n && i < BOOT_TEXT_MOST; i++) {
+		char c = (char)(cp_rd(CP_IPC, BOOT_TEXT + 4 + (i & ~3u)) >> (i & 3) * 8);
+
+		if (c >= ' ' && c <= '~') {
+			line[used++] = c;
 		}
-		if (changed++ < 16) {
-			cp_say("s10_cp: the rings' memory: + %x is not what it was\n", at);
+		if (used > 0 && (c == '\n' || used == sizeof(line) - 1 || i + 1 == n || i + 1 == BOOT_TEXT_MOST)) {
+			line[used] = 0;
+			cp_say("s10_cp:   | %s\n", line);
+			used = 0;
 		}
 	}
-	cp_say("s10_cp: the rings' memory: %u words changed that are not ours\n", changed);
-	return changed;
 }
 
 /*
@@ -234,7 +239,10 @@ cp_boot_word(struct cp_link *l, uint32_t word, uint32_t want, uint32_t ms)
 static bool
 cp_boot_words(struct cp_link *l)
 {
-	return cp_boot_word(l, 0x900D, 0xA00D, 8000) && cp_boot_word(l, 0x9F00, 0xAF00, 8000);
+	bool good = cp_boot_word(l, 0x900D, 0xA00D, 8000) && cp_boot_word(l, 0x9F00, 0xAF00, 8000);
+
+	cp_boot_text();
+	return good;
 }
 
 static inline unsigned

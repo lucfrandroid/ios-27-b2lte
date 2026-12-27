@@ -137,7 +137,7 @@ make(void)
 	uint8_t *whole = calloc(1, CP_NV_BYTES);
 	memcpy(whole, nv, AT(100));
 	memcpy(whole + AT(116), disk + AT(140), AT(140));
-	cp_md5(whole, CP_NV_BYTES, "Samsung_Android_RIL", 20, sum);
+	cp_md5(whole, CP_NV_BYTES, "Samsung_Android_RIL", 19, sum);
 	free(whole);
 	put(INODE(12) + 4, 4, 32);
 	put(INODE(12) + 32, 4, 0x80000);

@@ -1,6 +1,6 @@
 # Galaxy S10 sous iOS 27 : ce qui marche, ce qui manque
 
-27 décembre 2026, d'après `boot-hw70`. « Marche » veut dire vu ou mesuré sur le téléphone.
+27 décembre 2026, d'après `boot-hw72`. « Marche » veut dire vu ou mesuré sur le téléphone.
 
 ## ✅ Marche
 
@@ -22,9 +22,9 @@
 |---|---|---|---|---|
 | 1 | Fluidité et jeux 3D | 🔄 | la plupart des scènes à 58 images/s ; particules 22, planète 33 ; bords lissés et textures au loin corrigés | continu |
 | 2 | Vraie veille (batterie) | 🔄 | hw70 : première veille complète, 10 s, sur commande : les 7 cœurs du noyau coupés puis revenus, écran rallumé ; reste à la rendre automatique et à mesurer la batterie | environ une semaine |
-| 3 | Données mobiles (4G) | 🔄 | hw69 : le modem démarre, mais ne répond pas encore au premier mot de dialogue | 4 à 8 semaines |
+| 3 | Données mobiles (4G) | 🔄 | hw72 : le modem démarre, mais ne lit pas encore notre premier message | 4 à 8 semaines |
 | 4 | GPS | ⬜ | incertain, programme fermé de Broadcom | 10 jours ou plus |
-| 5 | Carte SD | 🔄 | hw70 : iOS reconnaît l'exFAT et demande le montage ; le programme d'Apple qui lit le format s'arrête après 2 s, donc absente de Fichiers | 3 à 5 jours |
+| 5 | Carte SD | 🔄 | hw72 : iOS lit la carte et trouve son volume exFAT, puis l'éjecte aussitôt ; absente de Fichiers | 3 à 5 jours |
 | 6 | Filmer, qualité des photos | 🟡 | filme, mais une image dure plusieurs secondes et le son est bruité ; mis de côté | 1 à 3 semaines |
 | – | Charge sous iOS | 🟡 | hw64 : le chargeur ne se coupe plus (vu 7 min), température lue ; sur le port du Mac, la batterie baisse encore dès que le téléphone travaille | mur à essayer |
 

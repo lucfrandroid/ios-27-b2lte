@@ -17,7 +17,15 @@ For `drivers/board/s10_cp*`. The way and what is known: [s10-modem-plan.md](s10-
 - **JSON.** This phone's library can send some commands as JSON, if the modem lists them (`IpcTxCfgGetSupportJsonCmdList`). Whether this
   one does: not known. The three questions of `s10_cp=7` are in the older form.
 - **SIM status.** The S20 refused the question `05 01`, and told the state by itself. This phone's library has the same question.
-- **The codes** of SIM state and registration are shown as numbers. What each means has not been taken from the library yet.
+- **The codes**, from the library. SIM state: `00` or `82` ready, `80` no card, `03 01` wants its PIN, `03 02` its PUK, `03 05` blocked.
+  Registration: 2 at home, 3 searching, 4 or 9 refused, 6 abroad, 1 or 8 not registered. Others are shown as numbers.
+- **The tries left.** `05 08` is asked with 1 (how many locks) and 3 (the PIN); that first 1 is assumed: Android hands it to the library.
+  If the modem answers otherwise, or not at all, no PIN is ever sent.
+- **After a wrong PIN** the modem may answer with the state or with a refusal, `80 01`: not known. The tries are asked again, not deduced.
+- **The app's one call.** That iOS lets a sideloaded app write a sysctl of ours is assumed from others open to everyone. If not, the app says error 1 and no try is used.
+- **A picture of the PIN's keys.** The app stops while iOS says that the screen is recorded. The kernel's own touch and screen traces are
+  not seen by it: they must be off when the PIN is typed.
+- **Connection notices.** `0d 10` as the connection's state is taken from the order of the library's functions, not read directly.
 - **The packet engine.** The S10's kernel has version 1 (8192 descriptors of 24 bytes); the S20's receive code is for version 2.
 - **CommCenter.** `com.apple.CommCenter.plist` is loaded only with a `baseband` node in the device tree, `CommCenter-noncellular` only without
   one (`_LimitLoadToDeviceTree`, `_LimitLoadFromDeviceTree`). What it then does without Apple's baseband driver has not been looked at.

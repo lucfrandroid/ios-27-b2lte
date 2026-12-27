@@ -190,7 +190,7 @@ none by the name "S5000". The path taken here is its "ss310" one, over shared me
 It can transmit in that time as in 2b, though nothing asks it to. Code: `drivers/board/s10_cp_ipc.h`, `s10_cp_rfs.h`; tested only
 against a modem played by `workbench/s10_cp_ipc_test.c`.
 
-## Step 2d: `s10_cp=5`, `6`, `7` (written, not run)
+## Step 2d: `s10_cp=5`, `6`, `7` (5 good on boot-hw76; 6 to be run again)
 
 Each needs the owner's yes. `kern.hakios.cp=N`; 6 and 7 take the place of 3 and 4, once per start of the phone.
 
@@ -198,7 +198,7 @@ Each needs the owner's yes. `kern.hakios.cp=N`; 6 and 7 take the place of 3 and 
 | --- | --- | --- | --- |
 | 5 | Reads `nv_data.bin` out of EFS into memory, **read only**, checks the sum Samsung keeps beside it, forgets it. The modem stays off | no | no |
 | 6 | Starts the modem with these settings, says INIT_END, listens for 20 s | **yes, assumed** | no |
-| 7 | The same for 60 s, and asks three things every 10 s: SIM state, registration for calls, for data | **yes, assumed** | **yes** |
+| 7 | The same for 60 s, and asks four things every 10 s: SIM state, tries left for its PIN, registration for calls, for data | **yes, assumed** | **yes** |
 
 6 and 7 refuse without whole settings: without its calibration nobody knows how the modem transmits. Before INIT_END they leave what
 Samsung's kernel leaves in the shared memory (LOS `shmem_init_comm()`): a table of speeds, empty here, and 28 bits of the chip's OTP for the
@@ -207,7 +207,8 @@ state of registration, signal, power, refusals. Never the area or the cell, whic
 
 Good signs: 5, `their sum is good`. 6, `PWR_UP: it is on`. 7, `registration` and `signal`.
 
-The reader of EFS (`s10_cp_efs.h`) was tested on made-up file systems only, two of them made by `mke2fs`. EFS has not been opened.
+On boot-hw76, 5 read the settings and their sum was good. 6 got INIT_END through: the modem sent its first message, 17 bytes, whose copy made
+our kernel fault (unaligned access to its memory), since fixed.
 
 ## What others have: custom ROMs, open projects
 
@@ -285,18 +286,50 @@ sends JSON instead, and which of the two this one takes is not settled):
 | `0d 25` set, list of profiles | 327 |
 | `0d 09` notice, addresses | connection at 7, which are given at 8 (2 bytes), IPv4 address at 0xA, two DNS at 0xE and 0x12, MTU at 0x9F |
 
-## After `s10_cp=7`: the shortest road to a page and a text
+## The shortest path: PIN, data, texts
 
-Every message below exists in this phone's library; the order is the S20's. None is written yet.
+What is already written is marked so; "written" means compiled and tested against a modem played on the Mac, never run on the phone.
+Each step's own test takes about a minute once the image is on. The hours are an agent's guesses, without the waits for tests.
 
-1. **The modem stays on.** A thread in the kernel serves rings and files; a daemon reads and writes messages on `/dev/hakios-cp`.
-2. **Attach:** `0d 14` set (337 bytes: APN, IPv4 or both, no password), then `0d 03` set (10).
-3. **Connection:** `0d 01` set (149), `0d 04` set (248); the answer is the notice `0d 09` with address, DNS and MTU.
-4. **Packets:** to the modem on the ring of channel 10 (the S20's modem took them there, not on 11's); from it by the packet engine, version 1.
-   Then `en1` by `drivers/board/cell.c`, which takes an address, a mask, a gateway, two DNS and an MTU, IPv4 only.
-5. **A text:** answer `04 07` once, show `04 02`, acknowledge with `04 06`.
+| Step | One minute of test | Good sign | It sends | State, work left |
+| --- | --- | --- | --- | --- |
+| 1a. `s10_cp=7`, a SIM in | `kern.hakios.cp=7`, the log | `SIM lock, tries left last … 01 03 01 03`: 3 tries | registers, if there is no PIN | written |
+| 1b. `s10_cp=8`, the PIN | `kern.hakios.cp=8`, the app SIM PIN: type, unlock | `PIN: sent, once`, then `SIM state` other than `03 01`, then `registration … 02` | registers | written |
+| 2a. `s10_cp=9`, an address | `kern.hakios.cp_apn=` the APN, then `cp=9` | `the network gave an IPv4 address` | **attach, one connection** | written |
+| 2b. Packets to iOS | a page with Wi-Fi off | the page | what iOS sends | half a day to 2 days: below |
+| 2c. The modem stays on | ten minutes of use, sleep included | still a page | same | 1 to 3 days: the modem and the phone's sleep |
+| 3a. A text received | send one to the phone | it is shown in our own view | an acknowledgement | 1 to 2 days, if the operator delivers it this way |
+| 3b. A text sent | one to the owner's other phone | it arrives | **a text, one per order** | half a day after 3a |
+| 3c. In Messages | a conversation | both ways | the owner's texts | 1 to 2 weeks, uncertain |
 
-What the owner must say then: the operator and its APN. Changing the operator's settings or the phone's bands is no part of it.
+**The PIN** (`drivers/board/s10_cp_sim.h`, `userland/sim-pin`). The owner types it on the phone, in a small app of ours with its own keys.
+The app makes one call, the sysctl `kern.hakios.cp_pin`, which can be written and not read; the kernel takes it from that app only. It is
+never in the log, a file, a boot argument or on USB, and is wiped from the app, the kernel and the modem's ring once the modem has it. The kernel sends it
+once for each start of the phone, and only if the SIM asks for its PIN and has said in the last 12 s that 3 tries or more are left. A
+wrong PIN leaves 2, and then nothing here tries again: the owner's way back to 3 is a good PIN in another phone.
+There is no code for PUK, a change of PIN or network locks. `kern.hakios.cp_sim` tells the app the state and the tries.
+
+**Data** (`drivers/board/s10_cp_data.h`). Asked once, when registered at home for data (state 2), never abroad (6): roaming can cost money.
+IPv4 only; an operator that gives IPv6 only answers without one, and that is seen in 2a. For 2b: packets go up on channel 10's ring; they come
+down through the packet engine, version 1, whose descriptors have to be read again in Samsung's kernel;
+`drivers/board/cell.c` sends through a Qualcomm part today and needs a second way out, then `hakios_cell_session()` with the address.
+
+**Texts.** A text acknowledged and not kept is lost, so nothing is acknowledged before something keeps it: a daemon with
+`/dev/hakios-cp`, which 3a starts with. A text's bytes never go to the log. From this phone's library: `04 07` answered once; `04 02` brings kind of
+network (2) at 7, reference at 0xB, length at 0xC, then the service centre and the PDU at 0xD; the good report is `04 06`, execute, 12 bytes: 2,
+0, 0, the reference, 0. A small view of ours is much sooner than Messages, which needs a hook in `imagent` made for iOS 27.2.
+
+**From the owner:**
+
+- The operator, its APN for the internet, and whether that APN asks for a user or a password (not handled yet).
+- Is the SIM's PIN on? How many tries has it, as far as they know? Is the SIM a card, not an eSIM?
+- Does another phone with this SIM receive texts with 4G calls (VoLTE) turned off? If yes, the operator does not need IMS for them.
+- A yes for each: 7, 8 (one try), 9 (attach and a connection), 3a, and each text sent.
+
+**What depends on the operator:** texts by the network's older signalling (step 3a) or only over IMS, which is weeks of work (a second
+connection and a program that speaks SIP); IPv4; whether it allows a second connection on the attach's APN, as the S20's did.
+
+Changing the operator's settings, the bands, network locks, IMEI or NV is no part of this, nor are emergency calls.
 
 ## Step 3: from INIT_START to an internet connection
 
@@ -306,7 +339,7 @@ What the owner must say then: the operator and its APN. Changing the operator's 
 | Modem's files | Channel 245: it reads and writes its NV. The requests and answers of the S10's library are the S20's; at most 0x80000 bytes in one | `live-modem.c`'s server, `cell-provision.c`'s read of `nv_data.bin` out of EFS (MIT): EFS read only, copy in RAM | 2 to 4 days |
 | SIM | Channel 235, group 05: the modem reports the SIM itself; PIN entry is needed if the SIM has one (Jesvi has none) | Message formats | 2 to 4 days |
 | Registration | Groups 01 and 08: radio on, network, signal | `01 07` execute, `02 02` on, `01` off; notices `08 05` | 3 to 5 days |
-| Data | Group 0d: attach profile `0d 14`, attach `0d 03`, define `0d 01`, activate `0d 04`; answer `0d 09`: address, DNS, MTU | The order, and connection number 2, number 1 being the attach. **Sizes change with the firmware** (S20: 330, 142, 241 bytes): take the S10's from its own `libsec-ril.so` | 1 to 2 weeks |
+| Data | Group 0d: attach profile `0d 14`, attach `0d 03`, define `0d 01`, activate `0d 04`; answer `0d 09`: address, DNS, MTU | The order, and connection number 2, number 1 being the attach. The sizes in this phone's library are the S20's (330, 142, 241 bytes after the first 7) | 1 to 2 weeks |
 | Interface | Packets to and from iOS | `drivers/board/cell.c` (`en1`, answers DHCP itself), IPv4 only; or Jesvi's tunnel plus `configd` keys, which carries IPv6 | 3 to 5 days |
 | iOS' side | Bars, data switch, APN | Its hooks in SpringBoard, Settings and CommCenter (MIT); a file for the APN | 1 week |
 

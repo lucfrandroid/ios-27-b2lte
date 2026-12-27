@@ -256,6 +256,15 @@ cp_channel_id(uint16_t ch)
 	return id;
 }
 
+/* n bytes to or from the shared memory. Not memcpy: its accesses are not aligned for every n, and this mapping faults on them */
+static void
+cp_copy(volatile uint8_t *to, const volatile uint8_t *from, uint32_t n)
+{
+	for (uint32_t i = 0; i < n; i++) {
+		to[i] = from[i];
+	}
+}
+
 /* n bytes to the modem on a channel, in one frame. False: they do not fit a frame, or no room came within a second */
 static bool
 cp_send(struct cp_link *l, uint16_t ch, const uint8_t *data, uint32_t n)
@@ -279,7 +288,7 @@ cp_send(struct cp_link *l, uint16_t ch, const uint8_t *data, uint32_t n)
 		to[0] = 0xF8;                           /* SIPC5, no option */
 		to[1] = (uint8_t)ch;
 		cp_set_half(to + 2, n + 4);
-		memcpy(to + 4, data, n);
+		cp_copy(to + 4, data, n);
 		cp_set_word(l->ipc + r->sizes + in * 4, n + 4);
 		__sync_synchronize();
 		cp_set_half(l->ipc + r->wp, (in + 1) % count);
@@ -307,12 +316,12 @@ cp_receive(struct cp_link *l, unsigned id)
 			return 0;
 		}
 		__sync_synchronize();
-		memcpy(l->frame, l->ipc + r->data + out * room, 4);
+		cp_copy(l->frame, l->ipc + r->data + out * room, 4);
 		/* its own length: the ring's was not reliable on the S20 */
 		n = l->frame[2] | (uint32_t)l->frame[3] << 8;
 		if ((l->frame[0] & 0xFB) == 0xF8 && l->frame[1] == (uint8_t)cp_channels[id].ch && n > 4 && n <= room) {
 			n -= 4;
-			memcpy(l->frame, l->ipc + r->data + out * room + 4, n);
+			cp_copy(l->frame, l->ipc + r->data + out * room + 4, n);
 			l->frames++;
 		} else {
 			n = 0;

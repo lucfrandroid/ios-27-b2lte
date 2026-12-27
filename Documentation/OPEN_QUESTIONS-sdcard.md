@@ -52,3 +52,13 @@ can write to a card.
 - iOS also puts a file system of its own in memory through `lifs` (`/var/mobile/Library/LiveFiles`). Read only like the
   rest, it may fail to make its folders there.
 - The way in follows JESVI, who loads iOS 16.5's `lifs.kext` on the S20 (`redwood_kextload.c`, APSL 2.0).
+
+## Why boot-hw69 probed the card and never mounted it
+
+- [M] `disk2s1` was probed with hfs 7 times and apfs 4 times, and ntfs put off 3 times: every media type of iOS' file
+  systems, though the partition is `Windows_NTFS`. Our `IOMedia` did not compare the media's keys, so every table matched.
+- By the code of diskarbitrationd (0x10000f8a0, `DAProbe.c`), a matching media type with `autodiskmount` false takes the
+  disk's "mount by itself" away. hfs.fs has two (`Apple_Boot` and its GUID). The mount then ends in ECANCELED without a line.
+- `IOMedia::matchPropertyTable()` (`drivers/iokit/BoardMedia.cpp`) compares them now. With it, by Apple's own tables, the
+  partition matches ntfs (put off) and exFAT alone, and neither takes the mount away.
+- **Not known: the mount itself**, which has not run yet: " Mount options", then "mounted disk" or "unable to mount".

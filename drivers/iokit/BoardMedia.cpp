@@ -27,9 +27,35 @@ extern "C" int hakios_media_publish(const char *bsd_name, uint64_t bytes, uint32
 class IOMedia : public IOService
 {
 	OSDeclareDefaultStructors(IOMedia);
+
+public:
+	virtual bool matchPropertyTable(OSDictionary * table, SInt32 * score) APPLE_KEXT_OVERRIDE;
 };
 
 OSDefineMetaClassAndStructors(IOMedia, IOService);
+
+/*
+ * The media's own keys are compared here, as IOStorageFamily's IOMedia does: IOService's matching passes over keys it does
+ * not know. Without it every file system's media type matched every disk (diskarbitrationd, IOServiceMatchPropertyTable()),
+ * and hfs.fs' Apple_Boot, "autodiskmount" false, had the SD card never mounted.
+ */
+bool
+IOMedia::matchPropertyTable(OSDictionary * table, SInt32 * score)
+{
+	static const char * const keys[] = {
+		"Content", "Content Hint", "Ejectable", "Leaf", "Preferred Block Size", "Removable", "Size", "UUID", "Whole", "Writable",
+	};
+
+	if (!IOService::matchPropertyTable(table, score)) {
+		return false;
+	}
+	for (unsigned i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+		if (!compareProperty(table, keys[i])) {
+			return false;
+		}
+	}
+	return true;
+}
 
 int
 hakios_media_publish(const char *bsd_name, uint64_t bytes, uint32_t block_size, int major, int minor)

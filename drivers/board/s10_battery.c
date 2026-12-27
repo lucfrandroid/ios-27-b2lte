@@ -206,6 +206,28 @@ adc_open(void)
 	}
 }
 
+/* The gauge at the two ends of a sleep (GenericARMPE::sleepKernel()): its charge says what the sleep used */
+extern void psci_sleep_say(const char *what);
+void hakios_s10_battery_sleep(const char *when);
+void
+hakios_s10_battery_sleep(const char *when)
+{
+	struct s10_battery_view v;
+	uint16_t r[BAT_REGS];
+	char line[120];
+
+	if (bus.pins == NULL) {
+		return;                         /* no s10_battery= */
+	}
+	if (look(r) == S10_I2C_OK && s10_battery_view(r, &v)) {
+		snprintf(line, sizeof(line), "battery %s: %d of %d mAh, %d %%, %d mV, %d mA, %s", when, v.charge_mah, v.full_mah,
+		    v.percent, v.mv, v.ma, v.external ? "on a cable" : "on battery");
+	} else {
+		snprintf(line, sizeof(line), "battery %s: not read", when);
+	}
+	psci_sleep_say(line);
+}
+
 int redwood_max77705_usb_cable(void);
 int
 redwood_max77705_usb_cable(void)

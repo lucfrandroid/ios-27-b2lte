@@ -42,6 +42,7 @@ bool hakios_cpus_ready;
 /* a sleep a board's driver asks for, with syssleep=2 (drivers/board/s10_sleep.c) */
 bool hakios_sleep_asked;
 int hakios_system_sleep(void);
+void hakios_s10_battery_sleep(const char * when);       /* drivers/board/s10_battery.c: says nothing without s10_battery= */
 bool hakios_sleep_flush(void);                 /* drivers/board/ufs.c */
 void psci_sleep_say(const char * what);
 extern uint64_t psci_sleep_wake_at;
@@ -574,11 +575,13 @@ sleepInterest(void *, void *, UInt32 type, IOService *, void *, vm_size_t)
 void
 GenericARMPE::sleepKernel(void)
 {
+	hakios_s10_battery_sleep("before");
 	psci_sleep_say("the programs are stopped: the data volume is written");
 	IOService::getPMRootDomain()->reset_watchdog_timer(90);         /* (its 35 s are less than the flush may take: 45) */
 	if (hakios_sleep_flush()) {
 		super::sleepKernel();
 		psci_sleep_say("the processors are back");
+		hakios_s10_battery_sleep("after");
 	} else {
 		psci_sleep_say("GIVEN UP, the data volume is not all on the flash: the system wakes");
 		IOService::getPMRootDomain()->reset_watchdog_timer();   /* (IOCPUSleepKernel() starts it anew for the wake) */

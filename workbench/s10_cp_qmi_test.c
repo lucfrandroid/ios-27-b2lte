@@ -10,6 +10,7 @@
 static struct qmi_talk t;
 static uint8_t out[QMI_ROOM];
 static uint32_t out_n;
+static const char *imei;
 
 /* asks, in a buffer of the exact size; true: answered, not refused */
 static bool
@@ -28,10 +29,10 @@ ask(uint8_t service, uint16_t what, const void *v, uint32_t n, uint32_t sim)
 	f[head - 3] = (uint8_t)(what >> 8);
 	f[head - 2] = (uint8_t)n;
 	memcpy(f + head, v, n);
-	out_n = qmi_answer(&t, f, head + n, out, sim, &seen, &about, &good);
+	out_n = qmi_answer(&t, f, head + n, out, sim, imei, &seen, &about, &good);
 	assert(out_n >= head + 7 && seen == service && about == what);
 	assert(out[1] == out_n - 1 && out[4] == service && out[5] == f[5] && out[7] == 0x42);
-	assert(out[head - 2] == out_n - head && out[head] == 2 && out[head + 3] == !good && out[head + 5] == (good ? 0 : 0x5E));
+	assert(out[head - 2] == out_n - head && out[head] == 2 && out[head + 3] == !good && out[head + 5] == (good ? 0 : service == QMI_DMS && what == 0x25 ? 0x34 : 0x5E));
 	free(f);
 	return good;
 }
@@ -77,8 +78,12 @@ main(void)
 	assert(ask(QMI_UIM, 0x2F, "", 0, 0x000600));
 	card(20, 1, 1, 0, 0);
 
-	/* its changes: told to who asked, no longer once that client is gone */
+	/* its changes: told to who asked, no longer once that client is gone. D73AP asks for the extended status alone (boot-hw86) */
 	assert(qmi_sim_changed(&t, out, 0) == 0);
+	assert(ask(QMI_UIM, 0x2E, "\x01\x04\0\x02\0\0\0", 7, 0) && t.sim_client == 0 && out[23] == 0);
+	assert(ask(QMI_UIM, 0x2E, "\x01\x04\0\x04\0\0\0", 7, 0) && t.sim_client == 7 && out[23] == 4);
+	assert(qmi_sim_changed(&t, out, 0x01030301) != 0);
+	assert(ask(QMI_UIM, 0, "", 0, 0) && t.sim_client == 0);
 	assert(ask(QMI_UIM, 0x2E, all, sizeof(all), 0) && t.sim_client == 7);
 	out_n = qmi_sim_changed(&t, out, 0x01030301);
 	assert(out_n != 0 && out[5] == 7 && out[6] == 4 && out[9] == 0x32);
@@ -91,9 +96,19 @@ main(void)
 	}
 	assert(ask(QMI_CTL, 0x21, "", 0, 0) && ask(QMI_CTL, 0x27, "", 0, 0));
 
-	/* never: the PIN, the phone's numbers, the SIM's files, Apple's activation, a connection, a text */
+	/* the IMEI, a made up one: for the first SIM's subscription; not known, then asked for again, once, when it is */
+	assert(ask(QMI_DMS, 0x54, "\x01\x04\0\x01\0\0\0", 7, 0) && !ask(QMI_DMS, 0x54, "\x01\x04\0\x02\0\0\0", 7, 0) && !ask(QMI_DMS, 0x54, "", 0, 0));
+	assert(qmi_started(&t, out) == 0 && !ask(QMI_DMS, 0x25, "", 0, 0) && out_n == 20);
+	t.sim_client = 7;
+	assert(qmi_started(&t, out) == 12 && out[4] == QMI_CTL && out[6] == 2 && out[8] == 0x27 && out[10] == 0 && t.sim_client == 0);
+	assert(qmi_started(&t, out) == 0);
+	imei = "490154203237518";
+	assert(ask(QMI_DMS, 0x25, "", 0, 0) && out_n == 20 + 3 + 15 && out[20] == 0x11 && out[21] == 15 && memcmp(out + 23, imei, 15) == 0);
+	assert(qmi_started(&t, out) == 0);
+
+	/* never: the PIN, the SIM's files, Apple's activation, a connection, a text */
 	assert(!ask(QMI_UIM, 0x26, pin, sizeof(pin), 0x01030301));
-	assert(!ask(QMI_DMS, 0x25, "", 0, 0) && !ask(QMI_DMS, 0x54, "", 0, 0) && !ask(QMI_UIM, 0x20, "", 0, 0));
+	assert(!ask(QMI_UIM, 0x20, "", 0, 0));
 	assert(!ask(0xE2, 0x01, "", 0, 0) && !ask(0x01, 0x20, "", 0, 0) && !ask(0x05, 0x20, "", 0, 0));
 
 	/* what is not a whole question is not answered, and not read past its end */
@@ -108,7 +123,7 @@ main(void)
 			uint8_t *exact = malloc(n == 0 ? 1 : n);
 
 			memcpy(exact, f, n);
-			assert(qmi_answer(&t, exact, n, out, 0, &service, &what, &good) == 0);
+			assert(qmi_answer(&t, exact, n, out, 0, NULL, &service, &what, &good) == 0);
 			free(exact);
 		}
 		free(f);

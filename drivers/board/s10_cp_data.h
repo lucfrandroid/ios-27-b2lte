@@ -43,6 +43,7 @@ static struct cp_data {
 	uint32_t given;                         /* enum cp_given; the sysctl's thread and the talk's both change it, by compare and swap */
 	bool looked, attached, asked;           /* once each: cp_data_ask()'s settings, the attach, the connection */
 	bool home, abroad, up;
+	bool attach_only;                       /* iOS' own telephony is there (s10_cell): it asks for its connection itself, none is made beside it */
 	char network[5];                        /* the operator's code of the network heard, its first digits; never logged */
 	struct cp_session session;
 } cp_data;
@@ -231,7 +232,7 @@ cp_data_step(struct cp_link *l, uint32_t t)
 		    memcmp(cp_data.network, cp_card.give.code, 5) == 0 ? "the SIM's own" : "another of its country");
 		return;
 	}
-	if (cp_data.attached && !cp_data.asked && cp_data.home) {
+	if (cp_data.attached && !cp_data.asked && cp_data.home && !cp_data.attach_only) {
 		cp_data.asked = true;
 		if (cp_data_send(l, 2, 4)) {
 			cp_say("s10_cp: data: %u ms: a connection asked for, once\n", t);

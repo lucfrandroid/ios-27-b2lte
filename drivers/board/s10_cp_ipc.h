@@ -404,9 +404,11 @@ cp_ask(struct cp_link *l, uint8_t group, uint8_t index, const uint8_t *data, uin
 }
 
 #include "s10_cp_give.h"
+#include "s10_cp_share.h"
 #include "s10_cp_sim.h"
 #include "s10_cp_card.h"
 #include "s10_cp_imei.h"
+#include "s10_cp_service.h"
 #include "s10_cp_data.h"
 #include "s10_cp_text.h"
 #include "s10_cp_net.h"
@@ -566,6 +568,7 @@ cp_talk(struct cp_link *l, struct cp_files *files, uint32_t ms, enum cp_much muc
 					cp_sim_told(t, &m);
 					cp_card_told(&m);
 					cp_imei_told(t, &m);
+					cp_service_told(&m);
 					cp_text_told(t, &m);
 					cp_data_told(l, t, &m);
 					if (m.group == 1 && m.index == 1 && *state == TALK_UP) {
@@ -598,7 +601,7 @@ cp_talk(struct cp_link *l, struct cp_files *files, uint32_t ms, enum cp_much muc
 		if (much >= CP_ASK && t - asked >= (t >= CP_SAID_MS ? 60000u : 10000u)) {
 			asked = t;
 			if (!cp_ask(l, 8, 5, (const uint8_t *)"\xFF\x02", 2) || !cp_ask(l, 8, 5, (const uint8_t *)"\xFF\x03", 2) ||
-			    (much >= CP_DATA && !cp_data_ask(l))) {
+			    (much >= CP_DATA ? !cp_data_ask(l) : !cp_ask(l, 8, 3, NULL, 0))) {
 				cp_say("s10_cp: talk: a question does not go\n");
 			}
 		}

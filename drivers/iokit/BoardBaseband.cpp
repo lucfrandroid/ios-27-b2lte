@@ -9,7 +9,7 @@
  *   AppleBasebandPCIControl               its link; under it AppleBasebandPCIInterface, qmux1 and qmux2, the two pipes of messages
  *   ...PCITrace, ...PCIPDPManagerBase, AppleIPAppender, ApplePPM   there, and doing nothing
  *
- * What it writes to a pipe is answered by drivers/iokit/s10_cp_qmi.h from what the modem last said of the SIM. No byte of a message
+ * What it writes to a pipe is answered by drivers/iokit/s10_cp_qmi.h from what the modem last said of the SIM and of the network. No byte of a message
  * is logged (iOS may send a PIN in one, and an answer holds the IMEI), only which question it was, once each while the modem is on and
  * once each while it is off, and at the end of each how many times. What was written, and what was answered, is wiped once it is through.
  * The other half is components/cellular: CommCenter's job in launchd, and a modem that needs no firmware from iOS.
@@ -46,9 +46,13 @@ extern "C" {
 #include <kern/thread_call.h>
 #include <pexpert/pexpert.h>
 #include <sys/proc.h>
+#include "../../bsd/dev/board/s10_cp_share.h"
 #include "s10_cp_qmi.h"
 uint32_t hakios_s10_sim(void);          /* bsd/dev/board/s10_cp.c */
 bool hakios_s10_imei(char to[16]);
+bool hakios_s10_service(struct hakios_cp_service *to);
+bool hakios_s10_pin(const uint8_t *digits, uint32_t n);
+uint32_t hakios_s10_pin_result(void);
 }
 
 #define FRAME_ROOM      16384u          /* the longest frame taken from CommCenter */
@@ -303,6 +307,7 @@ class AppleBasebandPCIUserClient : public HakiosBasebandClient
 public:
 	bool simChanged(uint32_t sim);
 	bool started(void);
+	void look(uint32_t sim, uint32_t pin, const struct hakios_cp_service *net);
 	bool initWithTask(task_t task, void *security, UInt32 type) APPLE_KEXT_OVERRIDE;
 	void free(void) APPLE_KEXT_OVERRIDE;
 	IOReturn clientClose(void) APPLE_KEXT_OVERRIDE;
@@ -562,17 +567,19 @@ AppleBasebandPCIUserClient::writes(IOExternalMethodArguments *a)
 	}
 	OSSafeReleaseNULL(md);
 	if (r == kIOReturnSuccess) {
-		const uint32_t sim = hakios_s10_sim();
 		char imei[16] = "";
 		const bool known = with_imei && hakios_s10_imei(imei);
+		struct hakios_cp_service net = {};
+		const struct qmi_phone phone = { hakios_s10_sim(), known ? imei : NULL, hakios_s10_service(&net) ? &net : NULL, hakios_s10_pin };
 
 		IOLockLock(own);
-		out = qmi_answer(&talk, f, n, answer, sim, known ? imei : NULL, &service, &what, &good);
+		out = qmi_answer(&talk, f, n, answer, &phone, &service, &what, &good);
 		queue(answer, out);
 		IOLockUnlock(own);
 		(void)memset_s(imei, sizeof(imei), 0, sizeof(imei));
 		(void)memset_s(answer, sizeof(answer), 0, sizeof(answer));
-		if (out != 0) {
+		(void)memset_s(&net, sizeof(net), 0, sizeof(net));
+		if (out != 0 || good) {         /* good alone: a PIN, answered once the SIM said what became of it */
 			log_once(service, what, good);
 			giveLater();
 		}
@@ -724,6 +731,40 @@ AppleBasebandPCIUserClient::started(void)
 	return n != 0;
 }
 
+/* the PIN's question answered, if one waits and its end is known; then the network and its signal, where they are not what was told last */
+void
+AppleBasebandPCIUserClient::look(uint32_t sim, uint32_t pin, const struct hakios_cp_service *net)
+{
+	uint8_t b[QMI_ROOM];
+	uint32_t n, told = 0;
+
+	IOLockLock(own);
+	if (opened) {
+		n = qmi_pin_told(&talk, b, sim, pin);
+		queue(b, n);
+		told |= n != 0 ? 1 : 0;
+		n = qmi_net_changed(&talk, b, net);
+		queue(b, n);
+		told |= n != 0 ? 2 : 0;
+		n = qmi_signal_changed(&talk, b, net);
+		queue(b, n);
+		told |= n != 0 ? 4 : 0;
+	}
+	IOLockUnlock(own);
+	(void)memset_s(b, sizeof(b), 0, sizeof(b));
+	if ((told & 1) != 0) {
+		IOLog("s10_cell: iOS is told what became of the PIN: %s\n", pin == CP_PIN_RIGHT ? "right" : pin == CP_PIN_WRONG ? "wrong" : "not known, or not sent");
+	}
+	if ((told & 2) != 0) {                  /* the modem's states; not which network */
+		IOLog("s10_cell: iOS is told the registration: radio %x %x, state %u %u, a network's code: %s\n", net != NULL ? net->kind[0] : 0,
+		    net != NULL ? net->kind[1] : 0, net != NULL ? net->state[0] : 0, net != NULL ? net->state[1] : 0,
+		    net != NULL && net->code[0] != 0 ? "yes" : "no");
+	}
+	if (told != 0) {
+		giveLater();
+	}
+}
+
 /* every second: whoever wants to hear of the SIM is told when its state is another, and who asked for the IMEI too early, when it is known */
 static void
 look_at_sim(__unused thread_call_param_t p, __unused thread_call_param_t q)
@@ -733,10 +774,21 @@ look_at_sim(__unused thread_call_param_t p, __unused thread_call_param_t q)
 	const uint32_t sim = hakios_s10_sim(), was = last;
 	char imei[16] = "";
 	const bool known = with_imei && hakios_s10_imei(imei);
+	const uint32_t pin = hakios_s10_pin_result();
+	struct hakios_cp_service net = {};
+	const bool there = hakios_s10_service(&net);
 	uint32_t told = 0, afresh = 0, open = 0;
 	uint64_t deadline;
 
 	(void)memset_s(imei, sizeof(imei), 0, sizeof(imei));
+	IOLockLock(lock);
+	for (uint32_t i = 0; i < PIPE_CLIENTS; i++) {
+		if (pipes[i] != NULL) {
+			pipes[i]->look(sim, pin, there ? &net : NULL);
+		}
+	}
+	IOLockUnlock(lock);
+	(void)memset_s(&net, sizeof(net), 0, sizeof(net));
 	if (sim != last || known != last_known) {
 		IOLockLock(lock);
 		if ((sim == QMI_NO_MODEM) != (was == QMI_NO_MODEM)) {
@@ -870,5 +922,5 @@ BoardBasebandStart(IOService *platform)
 		publish(control, "AppleBasebandPCIPDPManagerBase", "HakiosBasebandClient");
 	}
 	thread_call_enter(sim_call);
-	IOLog("s10_cell: iOS is shown a modem; of it, the SIM's state%s only\n", with_imei ? " and its IMEI" : "");
+	IOLog("s10_cell: iOS is shown a modem; of it, the SIM's state, the network and its signal%s\n", with_imei ? ", and its IMEI" : "");
 }

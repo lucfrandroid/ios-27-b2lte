@@ -3,11 +3,16 @@
  * What iOS' own telephony (CommCenter) asks a modem, answered for the Galaxy S10's (boot argument s10_cell, with
  * drivers/iokit/BoardBaseband.cpp, which carries the frames). iOS speaks QMI, Qualcomm's message format, to it; the S10's modem
  * speaks Samsung's, so what iOS asks is answered here from what the modem last said. Now: the SIM's state, this phone's own IMEI once
- * the modem said it and with s10_cell=2 only ("not ready" before that), and no service.
+ * the modem said it and with s10_cell=2 only ("not ready" before that), the registration, the network's code and the signal, never the
+ * cell nor its area.
  *
- * Every other question gets "not supported", among them, on purpose: the SIM's files, Apple's
- * activation of the modem, a connection, and the PIN. The PIN has one door, the app SIM PIN (s10_cp_sim.h): a PIN typed in iOS'
- * own window is refused here without the SIM hearing of it, so it uses no try.
+ * The PIN typed in iOS' own window goes to the one door that the app SIM PIN has too (s10_cp_sim.h): one try for each start of the phone,
+ * and only with 3 left. Its question is answered once the SIM said what became of it. Any other try is refused at once, without the SIM
+ * hearing of it. iOS keeps a PIN that was right and gives it again by itself, but only to a SIM whose card number (ICCID) it knows: it
+ * is not told that number.
+ *
+ * Every other question gets "not supported", among them, on purpose: the SIM's files, Apple's activation of the modem, a connection,
+ * the PUK and a change of the PIN.
  *
  * Frames: 01 | u16 length | u8 flags | u8 service | u8 client | message. A message of service 0: u8 flags | u8 number | u16 what |
  * u16 length | values; of another: u8 flags | u16 number | u16 what | u16 length | values. A value: u8 kind | u16 length | bytes.
@@ -35,6 +40,8 @@
 #define QMI_ROOM                256u            /* no answer is longer */
 #define QMI_NOT_SUPPORTED       0x5Eu
 #define QMI_NOT_READY           0x34u
+#define QMI_WRONG_PIN           0x0Cu
+#define QMI_DENIED              0x52u           /* iOS shows that the PIN was not taken, and does not ask again by itself */
 #define QMI_NO_MODEM            0xFFFFFFFFu     /* in place of the SIM's word: the modem is off, or said nothing of a SIM */
 
 enum { QMI_CTL = 0x00, QMI_DMS = 0x02, QMI_NAS = 0x03, QMI_UIM = 0x0B };
@@ -45,6 +52,19 @@ struct qmi_talk {
 	uint8_t sim_client;             /* who wants to hear of the SIM; 0 nobody */
 	uint8_t mode;                   /* the radio's mode it asked for, given back; 0 online */
 	bool imei_wanted;               /* asked for when it was not known */
+	uint8_t pin_client;             /* whose PIN is with the SIM; 0 nobody's */
+	uint16_t pin_number;            /* of that question */
+	uint32_t first_sim[8];          /* a bit for each client of the network's service that is for the first SIM */
+	uint8_t net_client, signal_client;      /* who wants to hear of the registration, of the signal */
+	struct hakios_cp_service net_told, signal_told;         /* what they were told last */
+};
+
+/* what an answer is made from */
+struct qmi_phone {
+	uint32_t sim;                   /* cp_sim_state(), or QMI_NO_MODEM */
+	const char *imei;               /* 15 digits; NULL: not known */
+	const struct hakios_cp_service *net;    /* NULL: the modem is off */
+	bool (*pin)(const uint8_t *digits, uint32_t n);         /* true: on its way to the SIM */
 };
 
 struct qmi_out {
@@ -119,6 +139,104 @@ qmi_card(struct qmi_out *o, uint32_t sim)
 	qmi_value(o, 0x10, c, (uint32_t)(p + 6 - c));
 }
 
+/* a registration of the modem's as QMI's service status: 2 service, 1 limited, 0 none. Its codes: s10-modem-plan.md */
+static uint8_t
+qmi_status(uint8_t state)
+{
+	switch (state) {
+	case 2:                                 /* at home */
+	case 6:                                 /* abroad */
+	case 32:
+	case 34:
+		return 2;
+	case 4:                                 /* denied */
+	case 9:
+	case 7:                                 /* denied, emergency calls only */
+	case 10:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/* the radio as QMI's value of its status: 0x12 GSM, 0x13 UMTS, 0x14 LTE; 0: none that iOS is told of */
+static uint8_t
+qmi_radio(uint8_t kind)
+{
+	return kind >= 1 && kind <= 3 ? 0x12 : kind == 4 || kind == 5 || (kind >= 0x11 && kind <= 0x15) ? 0x13 : kind == 0x21 ? 0x14 : 0;
+}
+
+/* The network: for each radio its status, and for the one in use what it is. No area, no cell. The better of calls and data counts */
+static void
+qmi_network(struct qmi_out *o, const struct hakios_cp_service *s)
+{
+	static const uint8_t bytes[3] = { 0x1E, 0x21, 0x1D };   /* of GSM, UMTS, LTE */
+	const uint8_t calls = s != NULL ? qmi_status(s->state[0]) : 0, data = s != NULL ? qmi_status(s->state[1]) : 0;
+	const unsigned which = data >= calls ? 1 : 0;
+	const uint8_t status = which == 1 ? data : calls, radio = status != 0 ? qmi_radio(s->kind[which]) : 0;
+	uint8_t v[0x21] = { 0 };
+
+	for (uint8_t r = 0x12; r <= 0x14; r++) {
+		const uint8_t here = r == radio ? status : (uint8_t)0;
+
+		qmi_value(o, r, (const uint8_t[3]){ here, here, r == radio }, 3);
+	}
+	if (radio == 0) {
+		return;
+	}
+	v[0] = 1;
+	if (status == 2) {                      /* limited: neither calls nor data */
+		v[1] = (calls == 2 && qmi_radio(s->kind[0]) == radio ? 1 : 0) | (data == 2 && qmi_radio(s->kind[1]) == radio ? 2 : 0);
+	}
+	v[4] = 1;
+	v[5] = s->state[which] == 6;
+	v[6] = 1;                               /* this SIM is refused here */
+	v[7] = s->state[which] == 4 || s->state[which] == 9;
+	if (s->code[0] != 0) {
+		v[0x13] = 1;
+		memcpy(v + 0x14, s->code, 3);
+		memcpy(v + 0x17, s->code + 3, 3);
+		if (s->code[5] == 0) {
+			v[0x19] = 0xFF;         /* a code of two digits */
+		}
+	}
+	qmi_value(o, radio + 5, v, bytes[radio - 0x12]);
+	(void)memset_s(v, sizeof(v), 0, sizeof(v));
+}
+
+/* The signal of the radio in use, in dBm and dB; false: the modem gave none. shortcut: UMTS has none, its Ec/N0 is not settled */
+static bool
+qmi_signal(struct qmi_out *o, const struct hakios_cp_service *s)
+{
+	const unsigned which = s != NULL && qmi_radio(s->kind[1]) != 0 ? 1 : 0;
+	const uint8_t radio = s != NULL ? qmi_radio(s->kind[which]) : 0, *d = s != NULL ? s->signal : NULL;
+
+	if (radio == 0 || d[0] == 0 || d[0] >= 0x7D) {          /* 7D is what it says before it hears anything (boot-hw87) */
+		return false;
+	}
+	if (radio == 0x12) {
+		qmi_value(o, 0x12, (const uint8_t[1]){ (uint8_t)-d[0] }, 1);
+		return true;
+	}
+	if (radio == 0x14 && d[3] != 99 && d[4] != 0 && d[5] != 0xFF && (d[6] | d[7] << 8) <= 500) {
+		const uint16_t rsrp = (uint16_t)-d[4], noise = (uint16_t)((d[6] | d[7] << 8) - 200);
+
+		qmi_value(o, 0x14, (const uint8_t[6]){ (uint8_t)-d[0], (uint8_t)-d[5], (uint8_t)rsrp, (uint8_t)(rsrp >> 8), (uint8_t)noise,
+			(uint8_t)(noise >> 8) }, 6);
+		return true;
+	}
+	return false;
+}
+
+/* what is read back of a try with the PIN: how many are left, and of the PUK's, which the modem does not say */
+static void
+qmi_tries(struct qmi_out *o, uint32_t sim)
+{
+	if (sim != QMI_NO_MODEM) {
+		qmi_value(o, 0x10, (const uint8_t[2]){ (uint8_t)(sim >> 16), 0 }, 2);
+	}
+}
+
 static uint32_t
 qmi_close(struct qmi_out *o, uint8_t service, uint8_t client, uint8_t flags, uint16_t number, uint16_t what)
 {
@@ -156,6 +274,62 @@ qmi_sim_changed(const struct qmi_talk *t, uint8_t b[QMI_ROOM], uint32_t sim)
 	return qmi_close(&o, QMI_UIM, t->sim_client, 4, 0, 0x32);
 }
 
+/* what became of the PIN, RESULT, once it is known: the answer to its question. The frame's length; 0: nobody waits for it */
+static uint32_t
+qmi_pin_told(struct qmi_talk *t, uint8_t b[QMI_ROOM], uint32_t sim, uint32_t result)
+{
+	struct qmi_out o = { b, 13 };
+	const uint8_t client = t->pin_client, error = result == CP_PIN_RIGHT ? 0 : result == CP_PIN_WRONG ? QMI_WRONG_PIN : QMI_DENIED;
+
+	if (client == 0 || (result == CP_PIN_WAITS && sim != QMI_NO_MODEM)) {
+		return 0;
+	}
+	t->pin_client = 0;
+	qmi_value(&o, 2, (const uint8_t[4]){ error != 0, 0, error, 0 }, 4);
+	qmi_tries(&o, sim);
+	return qmi_close(&o, QMI_UIM, client, 2, t->pin_number, 0x26);
+}
+
+/* what is not asked: the network, or its signal, is another than was told. The frame's length; 0: it is not, or nobody wants to hear it */
+static uint32_t
+qmi_net_changed(struct qmi_talk *t, uint8_t b[QMI_ROOM], const struct hakios_cp_service *s)
+{
+	struct hakios_cp_service now = { 0 };
+	struct qmi_out o = { b, 13 };
+
+	if (s != NULL) {
+		now = *s;
+		memset(now.signal, 0, sizeof(now.signal));
+	}
+	if (t->net_client == 0 || memcmp(&now, &t->net_told, sizeof(now)) == 0) {
+		return 0;
+	}
+	t->net_told = now;
+	qmi_network(&o, s);
+	return qmi_close(&o, QMI_NAS, t->net_client, 4, 0, 0x4E);
+}
+
+static uint32_t
+qmi_signal_changed(struct qmi_talk *t, uint8_t b[QMI_ROOM], const struct hakios_cp_service *s)
+{
+	struct qmi_out o = { b, 13 };
+
+	if (t->signal_client == 0 || s == NULL || memcmp(s, &t->signal_told, sizeof(*s)) == 0) {
+		return 0;
+	}
+	t->signal_told = *s;
+	return qmi_signal(&o, s) ? qmi_close(&o, QMI_NAS, t->signal_client, 4, 0, 0x51) : 0;
+}
+
+/* client CLIENT of the network's service is gone, or starts afresh */
+static void
+qmi_net_forget(struct qmi_talk *t, uint8_t client)
+{
+	t->first_sim[client / 32] &= ~(1u << client % 32);
+	t->net_client = t->net_client == client ? 0 : t->net_client;
+	t->signal_client = t->signal_client == client ? 0 : t->signal_client;
+}
+
 /*
  * The IMEI is known now, and it was asked for before: iOS asks again when the modem says that it started, which it did (control's
  * "sync", at which libATCommandStudio gives every client a new number and starts it afresh). The frame's length; 0: nobody waits.
@@ -169,7 +343,8 @@ qmi_started(struct qmi_talk *t, uint8_t b[QMI_ROOM])
 		return 0;
 	}
 	t->imei_wanted = false;
-	t->sim_client = 0;                      /* it asks again, with its new number */
+	t->sim_client = t->net_client = t->signal_client = t->pin_client = 0;    /* they ask again, with their new numbers */
+	memset(t->first_sim, 0, sizeof(t->first_sim));
 	return qmi_close(&o, QMI_CTL, 0, 2, 0, 0x27);
 }
 
@@ -207,6 +382,12 @@ qmi_control(struct qmi_talk *t, struct qmi_out *o, uint16_t what, const uint8_t 
 		if (asked[0] == QMI_UIM && asked[1] == t->sim_client) {
 			t->sim_client = 0;
 		}
+		if (asked[0] == QMI_UIM && asked[1] == t->pin_client) {
+			t->pin_client = 0;
+		}
+		if (asked[0] == QMI_NAS) {
+			qmi_net_forget(t, asked[1]);
+		}
 		qmi_value(o, 0x01, asked, 2);
 		return true;
 	case 0x26:                              /* the link's form: as asked */
@@ -220,7 +401,7 @@ qmi_control(struct qmi_talk *t, struct qmi_out *o, uint16_t what, const uint8_t 
 }
 
 static bool
-qmi_service(struct qmi_talk *t, struct qmi_out *o, uint8_t service, uint8_t client, uint16_t what, const uint8_t *v, uint32_t n, uint32_t sim, const char *imei)
+qmi_service(struct qmi_talk *t, struct qmi_out *o, uint8_t service, uint8_t client, uint16_t what, const uint8_t *v, uint32_t n, const struct qmi_phone *p)
 {
 	static const uint8_t nowhere[5] = { 0, 2, 2, 0, 0 };    /* not registered, calls and data detached, no radio in use */
 	const uint8_t *asked;
@@ -228,6 +409,12 @@ qmi_service(struct qmi_talk *t, struct qmi_out *o, uint8_t service, uint8_t clie
 	if (what == 0) {                        /* start afresh */
 		if (service == QMI_UIM && client == t->sim_client) {
 			t->sim_client = 0;
+		}
+		if (service == QMI_UIM && client == t->pin_client) {
+			t->pin_client = 0;
+		}
+		if (service == QMI_NAS) {
+			qmi_net_forget(t, client);
 		}
 		return true;
 	}
@@ -241,7 +428,7 @@ qmi_service(struct qmi_talk *t, struct qmi_out *o, uint8_t service, uint8_t clie
 		qmi_value(o, 0x10, (const uint8_t[4]){ (uint8_t)(asked[0] & 5) }, 4);      /* and of nothing else */
 		return true;
 	case QMI_UIM << 16 | 0x2F:
-		qmi_card(o, sim);
+		qmi_card(o, p->sim);
 		return true;
 	case QMI_DMS << 16 | 0x23:              /* the modem's version: ours, there is no other to give */
 		qmi_value(o, 0x01, "HAKIOS-S10", 10);
@@ -249,12 +436,12 @@ qmi_service(struct qmi_talk *t, struct qmi_out *o, uint8_t service, uint8_t clie
 	case QMI_DMS << 16 | 0x54:              /* this client is for the first SIM's subscription, 1; there is no other modem */
 		return (asked = qmi_find(v, n, 0x01, 4)) != NULL && asked[0] == 1;
 	case QMI_DMS << 16 | 0x25:              /* the phone's numbers: its IMEI, and only that one is known */
-		if (imei == NULL) {
+		if (p->imei == NULL) {
 			t->imei_wanted = true;
 			return false;
 		}
 		t->imei_wanted = false;
-		qmi_value(o, 0x11, imei, (uint32_t)strlen(imei));
+		qmi_value(o, 0x11, p->imei, (uint32_t)strlen(p->imei));
 		return true;
 	case QMI_DMS << 16 | 0x2D:
 		qmi_value(o, 0x01, &t->mode, 1);
@@ -270,17 +457,57 @@ qmi_service(struct qmi_talk *t, struct qmi_out *o, uint8_t service, uint8_t clie
 		return true;
 	case QMI_DMS << 16 | 0x01:              /* "tell me when": taken, nothing comes */
 	case QMI_NAS << 16 | 0x02:
-	case QMI_NAS << 16 | 0x03:
-	case QMI_NAS << 16 | 0x4D:              /* the cells: none */
 		return true;
+	case QMI_NAS << 16 | 0x45:              /* this client is for the first SIM's subscription, here 0 */
+		if ((asked = qmi_find(v, n, 0x01, 1)) == NULL || asked[0] != 0) {
+			return false;
+		}
+		t->first_sim[client / 32] |= 1u << client % 32;
+		return true;
+	case QMI_NAS << 16 | 0x03:              /* tell me when: 18 the network, 19 the signal; of the rest nothing comes */
+		if ((t->first_sim[client / 32] & 1u << client % 32) == 0) {
+			return true;            /* the second SIM's: there is none, so nothing of it comes */
+		}
+		if ((asked = qmi_find(v, n, 0x18, 1)) != NULL && (asked[0] != 0 || t->net_client == client)) {
+			t->net_client = asked[0] != 0 ? client : 0;
+			memset(&t->net_told, 0, sizeof(t->net_told));
+		}
+		if ((asked = qmi_find(v, n, 0x19, 1)) != NULL && (asked[0] != 0 || t->signal_client == client)) {
+			t->signal_client = asked[0] != 0 ? client : 0;
+			memset(&t->signal_told, 0, sizeof(t->signal_told));
+		}
+		return true;
+	case QMI_NAS << 16 | 0x4D:              /* the network */
+		qmi_network(o, p->net);
+		return true;
+	case QMI_NAS << 16 | 0x4F:
+		return qmi_signal(o, p->net);
 	default:
 		return false;
 	}
 }
 
-/* IMEI: 15 digits, or NULL when not known. The answer to a frame, in B, which the caller wipes; its length, 0 for none. *service, *what: what it asked; *good: answered, not refused */
+/*
+ * A PIN from iOS' window. True: it is with the SIM, and its question is answered later. It is for the first SIM's phone program (session 0)
+ * and its PIN 1, and of one client at a time; the door does the rest. The digits stay in the frame, which the caller wipes
+ */
+static bool
+qmi_pin(struct qmi_talk *t, uint8_t client, uint16_t number, const uint8_t *v, uint32_t n, const struct qmi_phone *p)
+{
+	const uint8_t *session = qmi_find(v, n, 0x01, 1), *pin = qmi_find(v, n, 0x02, 2);
+
+	if (session == NULL || session[0] != 0 || pin == NULL || pin[0] != 1 || pin[1] < 4 || pin[1] > 8 || client == 0 || t->pin_client != 0 ||
+	    p->pin == NULL || qmi_find(v, n, 0x02, 2u + pin[1]) == NULL || !p->pin(pin + 2, pin[1])) {
+		return false;
+	}
+	t->pin_client = client;
+	t->pin_number = number;
+	return true;
+}
+
+/* The answer to a frame, in B, which the caller wipes; its length, 0 for none: not a question, or, with *good, a PIN whose answer comes later. *service, *what: what it asked; *good: answered, not refused */
 static uint32_t
-qmi_answer(struct qmi_talk *t, const uint8_t *f, uint32_t n, uint8_t b[QMI_ROOM], uint32_t sim, const char *imei, uint8_t *service, uint16_t *what, bool *good)
+qmi_answer(struct qmi_talk *t, const uint8_t *f, uint32_t n, uint8_t b[QMI_ROOM], const struct qmi_phone *p, uint8_t *service, uint16_t *what, bool *good)
 {
 	const uint8_t result[4] = { 0 };
 	uint8_t refused[4] = { 1, 0, QMI_NOT_SUPPORTED, 0 };
@@ -297,11 +524,18 @@ qmi_answer(struct qmi_talk *t, const uint8_t *f, uint32_t n, uint8_t b[QMI_ROOM]
 	if (bytes > n - head) {
 		return 0;
 	}
+	if (*service == QMI_UIM && *what == 0x26 && qmi_pin(t, f[5], (uint16_t)(f[7] | f[8] << 8), f + head, bytes, p)) {
+		*good = true;
+		return 0;
+	}
 	*good = *service == QMI_CTL ? qmi_control(t, &o, *what, f + head, bytes) :
-	    qmi_service(t, &o, *service, f[5], *what, f + head, bytes, sim, imei);
+	    qmi_service(t, &o, *service, f[5], *what, f + head, bytes, p);
 	if (!*good) {
 		o.n = head + 7;
-		refused[2] = *service == QMI_DMS && *what == 0x25 ? QMI_NOT_READY : QMI_NOT_SUPPORTED;
+		refused[2] = *service == QMI_DMS && *what == 0x25 ? QMI_NOT_READY : *service == QMI_UIM && *what == 0x26 ? QMI_DENIED : QMI_NOT_SUPPORTED;
+		if (*service == QMI_UIM && *what == 0x26) {
+			qmi_tries(&o, p->sim);
+		}
 	}
 	b[head] = 2;
 	b[head + 1] = 4;

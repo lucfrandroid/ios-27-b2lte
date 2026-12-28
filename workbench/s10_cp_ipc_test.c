@@ -4,6 +4,7 @@
  */
 #include <assert.h>
 #include <errno.h>
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -229,8 +230,8 @@ script_asked(uint32_t t)
 	static const uint8_t power_up[] = { 8, 0, 1, 0, 1, 1, 3, 0xAD }, sim[] = { 9, 0, 2, 0, 5, 1, 3, 0x82, 0 };
 	/* its last bytes are the place, but for a refusal's cause among them */
 	static const uint8_t place[] = { 19, 0, 3, 0, 8, 5, 3, 4, 3, 2, 0, 0xCA, 0xFE, 0xCA, 0xFE, 0xCA, 0xFE, 15, 0xFE };
-	static const uint8_t questions[4][16] = { { 7, 0, 1, 0, 5, 1, 2 }, { 16, 0, 1, 0, 5, 8, 2, 1, 3 },
-		{ 9, 0, 2, 0, 8, 5, 2, 0xFF, 2 }, { 9, 0, 3, 0, 8, 5, 2, 0xFF, 3 } };
+	static const uint8_t questions[5][16] = { { 7, 0, 1, 0, 5, 1, 2 }, { 16, 0, 1, 0, 5, 8, 2, 1, 3 },
+		{ 9, 0, 2, 0, 8, 5, 2, 0xFF, 2 }, { 9, 0, 3, 0, 8, 5, 2, 0xFF, 3 }, { 7, 0, 3, 0, 8, 3, 2 } };
 
 	if (t == 5 || t == 10) {
 		modem_says(t == 5 ? 0xC1 : 0xC8);
@@ -242,7 +243,7 @@ script_asked(uint32_t t)
 		struct seen r = find(235, 0);
 
 		for (; *r.rp != *r.wp; *r.rp = (uint16_t)((*r.rp + 1u) % r.count), asked++) {
-			const uint8_t *f = ipc + word(r.addresses + *r.rp * 4u), *q = questions[(asked - 1) % 4];
+			const uint8_t *f = ipc + word(r.addresses + *r.rp * 4u), *q = questions[(asked - 1) % 5];
 
 			if (asked == 0) {       /* first its IMEI, a question; the answer is a made up one */
 				assert(f[2] == 12 && memcmp(f + 4, "\x08\0\1\0\x0A\3\2\1", 8) == 0);
@@ -257,14 +258,15 @@ script_asked(uint32_t t)
 
 /* the starts with a PIN: a SIM that says its state, its key and its tries, a modem that reads, and an owner who types */
 static bool pin_play, silent;           /* silent: the modem stops saying the tries after its first answer */
-static uint8_t sim_key, sim_tries, typed[8];
+static uint8_t sim_lock, sim_key, sim_tries, typed[8];
+static enum { SIM_SILENT, SIM_OPENS, SIM_REFUSES } sim_does;    /* with a PIN */
 static uint32_t typed_n, typed_at, pins, spare_try, took_wrong;
 
 static void
 script_pin(uint32_t t)
 {
 	static const uint8_t power_up[] = { 8, 0, 1, 0, 1, 1, 3, 0xAD };
-	const uint8_t state[] = { 9, 0, 2, 0, 5, 1, 2, 3, sim_key }, lock[] = { 11, 0, 2, 0, 5, 8, 2, 1, 3, sim_key, sim_tries };
+	const uint8_t state[] = { 9, 0, 2, 0, 5, 1, 2, sim_lock, sim_key }, lock[] = { 11, 0, 2, 0, 5, 8, 2, 1, 3, sim_key, sim_tries };
 	static uint32_t told_tries;
 	bool good;
 
@@ -284,6 +286,12 @@ script_pin(uint32_t t)
 				assert(f[2] == 0x1E && f[4] == 0x1A && f[5] == 0 && f[7] == 0 && f[11] == 3 && f[12] == 6 && f[13] == 0);
 				assert(memcmp(f + 14, "907856\0\0\0\0\0\0\0\0\0", 16) == 0);
 				pins++;
+				assert(cp_sim.result == CP_PIN_WAITS);
+				if (sim_does == SIM_OPENS) {
+					sim_lock = 0x82, sim_key = 0;
+				} else if (sim_does == SIM_REFUSES && --sim_tries == 0) {
+					sim_key = 2;
+				}
 			} else if (f[8] == 5 && f[9] == 1) {
 				say(235, 0xF8, state, sizeof(state), sizeof(state) + 4);
 			} else if (f[8] == 5 && f[9] == 8 && !(silent && told_tries++ > 0)) {
@@ -308,7 +316,7 @@ pin_start(uint8_t key, uint8_t tries, bool quiet, uint32_t at)
 
 	memset(ipc, 0, 0x300000);
 	cp_sim = (struct cp_sim){ .lock = 0xFF };
-	sim_key = key, sim_tries = tries, silent = quiet, typed_at = at;
+	sim_lock = 3, sim_key = key, sim_tries = tries, silent = quiet, typed_at = at;
 	memcpy(typed, "907856", typed_n = 6);
 	lines[0] = 0;
 	tells = now = pins = spare_try = took_wrong = 0;
@@ -323,6 +331,42 @@ pin_start(uint8_t key, uint8_t tries, bool quiet, uint32_t at)
 	assert(cp_sim.count == 0 && memcmp(cp_sim.digits, "\0\0\0\0\0\0\0", 8) == 0 && strstr(lines, "9078") == NULL);
 	assert(!cp_pin_take(typed, typed_n, &(bool){ false }) && took_wrong == pins && spare_try == 0);
 	return pins;
+}
+
+/* the app and iOS' window at the same moment: one of them has the try, the other is refused; 3000 times */
+static uint32_t won;
+
+static void *
+asker(void *digits)
+{
+	bool good;
+
+	for (unsigned i = 0; i < 1000000 && cp_sim.door != DOOR_SPENT; i++) {
+		if (cp_pin_take(digits, 4, &good)) {
+			assert(good);
+			__atomic_fetch_add(&won, 1, __ATOMIC_RELAXED);
+			break;
+		}
+	}
+	return NULL;
+}
+
+static void
+two_askers(void)
+{
+	for (unsigned i = 0; i < 3000; i++) {
+		pthread_t a, b;
+
+		won = 0;
+		cp_sim = (struct cp_sim){ .lock = 3, .key = 1, .tries = 3 };
+		assert(pthread_create(&a, NULL, asker, "1111") == 0 && pthread_create(&b, NULL, asker, "2222") == 0);
+		assert(cp_door(DOOR_SHUT, DOOR_OPEN));
+		while (cp_sim.door != DOOR_FULL) {
+		}
+		assert(memcmp(cp_sim.digits, "1111", 4) == 0 || memcmp(cp_sim.digits, "2222", 4) == 0);
+		cp_sim.door = DOOR_SPENT;
+		assert(pthread_join(a, NULL) == 0 && pthread_join(b, NULL) == 0 && won == 1);
+	}
 }
 
 /* the start with data: abroad, then at home, then an address */
@@ -422,7 +466,7 @@ number(void)
 {
 	static const struct { const char *data; uint32_t n; bool good; } answers[] = { { "\1\x0F" "490154203237518", 17, true },
 		{ "\1\x10" "490154203237518\0", 18, true }, { "\1\x10" "4901542032375186", 18, false }, { "\1\x0F" "490154203237519", 17, false },
-		{ "\1\x0F" "000000000000000", 17, false }, { "\1\x0F" "49015420323751", 16, false }, { "\1\0", 2, false }, { "\3\x0F" "490154203237518", 17, false } };
+		{ "\1\x11" "49015420323751801", 19, true }, { "\1\x11" "49015420323751801", 18, false }, { "\1\x11" "4901542032375180x", 19, false }, { "\1\x0F" "000000000000000", 17, false }, { "\1\x0F" "49015420323751", 16, false }, { "\1\0", 2, false }, { "\3\x0F" "490154203237518", 17, false } };
 	char to[16];
 
 	assert(cp_imei_give(to) && strcmp(to, "490154203237518") == 0);
@@ -433,11 +477,16 @@ number(void)
 		cp_imei_told(1, &(struct cp_ipc){ 0x0A, 3, 2, answers[i].n, (const uint8_t *)answers[i].data });
 		assert(cp_imei_give(to) == answers[i].good);
 	}
-	/* refused: said once, not asked again */
+	assert(strstr(lines, "kind 1, says 15 characters, 15 are there, begins with 15 digits, the check digit is wrong") != NULL && strstr(lines, "4901") == NULL);
+	/* refused, or not ready: asked again after its time, a few times */
 	cp_imei_end();
 	cp_imei.waits = true;
 	cp_imei_told(1, &(struct cp_ipc){ 0x80, 1, 2, 5, (const uint8_t *)"\x0A\3\2\1\x81" });
-	assert(cp_imei.over && !cp_imei_give(to));
+	assert(!cp_imei.over && !cp_imei_give(to) && strstr(lines, "IMEI: refused, 8101") != NULL);
+	for (uint32_t t = 0; t < 100000; t += 1000) {
+		cp_imei_step(&l, t);
+	}
+	assert(cp_imei.over && cp_imei.times == CP_IMEI_TIMES + 1 && strstr(lines, "asked 6 times") != NULL);
 }
 
 /* a SIM asked whose it is, then texts; after a talk, on its rings */
@@ -764,7 +813,7 @@ main(void)
 	asking = true;
 	lines[0] = 0;
 	tells = now = 0;
-	assert(cp_talk(&l, &files, 25000, CP_ASK, &state) && state == TALK_ON && asked == 9 && cp_sim.door == DOOR_SHUT);
+	assert(cp_talk(&l, &files, 25000, CP_ASK, &state) && state == TALK_ON && asked == 11 && cp_sim.door == DOOR_SHUT);
 	assert(strstr(lines, "registration 08 05 type 3, 12 bytes 04 03 02\n") != NULL && strstr(lines, "refused, cause 15\n") != NULL && strstr(lines, "SIM state 05 01 type 3, 2 bytes 82 00\n") != NULL);
 	assert(strstr(lines, "ms: IMEI known\n") != NULL && strstr(lines, "0a 03 type 2, 17 bytes\n") != NULL && strstr(lines, "4901") == NULL && strstr(lines, "34 39") == NULL);
 	asking = false;
@@ -776,6 +825,17 @@ main(void)
 	assert(pin_start(1, 2, false, 12000) == 0 && strstr(lines, "PIN: ") == NULL);
 	assert(pin_start(2, 10, false, 12000) == 0 && strstr(lines, "PIN: ") == NULL);  /* it wants its PUK */
 	assert(pin_start(1, 3, true, 25000) == 0 && strstr(lines, "PIN: not taken any more") != NULL);
+
+	assert(cp_sim.result == CP_PIN_NONE);
+	/* what became of it: right; wrong, a try less; not known */
+	sim_does = SIM_OPENS;
+	assert(pin_start(1, 3, false, 12000) == 1 && cp_sim.result == CP_PIN_RIGHT && cp_sim.lock == 0x82);
+	sim_does = SIM_REFUSES;
+	assert(pin_start(1, 3, false, 12000) == 1 && cp_sim.result == CP_PIN_WRONG && cp_sim.tries == 2);
+	assert(pin_start(1, 2, false, 12000) == 0 && cp_sim.result == CP_PIN_NONE);
+	sim_does = SIM_SILENT;
+	assert(pin_start(1, 3, false, 6000) == 1 && cp_sim.result == CP_PIN_UNKNOWN && strstr(lines, "does not say what became") != NULL);
+	two_askers();
 
 	/* data: only at home, once, its address read and not said */
 	assert(cp_apn_set("a b") == EINVAL && cp_apn_set("") == EINVAL && cp_apn_set("a\nu") == EINVAL && cp_apn_set("a\nu\np\nX") == EINVAL);
@@ -796,12 +856,32 @@ main(void)
 	assert(carries == 1 && !l.carried && cp_apn_set("late.test") == EBUSY);
 	card_and_texts();
 	packets();
+	/* what iOS' telephony is told of the network: whole, and gone with the modem */
+	{
+		struct hakios_cp_service s;
+
+		cp_service_told(&(struct cp_ipc){ 8, 5, 2, 4, (const uint8_t *)"\x21\2\2\0" });
+		cp_service_told(&(struct cp_ipc){ 8, 5, 3, 4, (const uint8_t *)"\x21\3\7\0" });
+		cp_service_told(&(struct cp_ipc){ 8, 3, 2, 9, (const uint8_t *)"\2\7\x21" "99902#" });
+		cp_service_told(&(struct cp_ipc){ 7, 6, 3, 18, (const uint8_t *)"\x50\x63\x63\x14\x69\x0B\xFA\0\0\0\0\0\0\0\0\0\0" });
+		cp_service_told(&(struct cp_ipc){ 8, 3, 1, 9, (const uint8_t *)"\2\7\x21" "111111" });  /* not an answer */
+		assert(cp_service_give(&s) && s.kind[0] == 0x21 && s.state[0] == 2 && s.state[1] == 7 && strcmp(s.code, "99902") == 0 && s.signal[0] == 0x50 && s.signal[6] == 0xFA);
+		cp_service_end();
+		assert(cp_service_give(&s) && s.state[0] == 0 && s.code[0] == 0 && s.signal[0] == 0);
+	}
 	/* the connection's end */
 	assert(cp_data.up);
 	cp_data_told(&l, 1, &(struct cp_ipc){ 0x0D, 0x10, 3, 3, (const uint8_t *)"\2\1\0" });
 	assert(cp_data.up);
 	cp_data_told(&l, 1, &(struct cp_ipc){ 0x0D, 0x10, 3, 3, (const uint8_t *)"\2\3\0" });
 	assert(!cp_data.up && strstr(lines, "the connection has ended") != NULL);
+
+	/* beside iOS' own telephony: the attach, no connection, nothing carried */
+	memset(ipc, 0, 0x300000);
+	data_play = true, data_seen = 0, cp_data.given = APN_SET, cp_data.home = cp_data.attached = cp_data.asked = false, cp_data.attach_only = true;
+	tells = now = carries = 0;
+	assert(cp_talk(&l, &files, 30000, CP_DATA, &state) && data_seen == 2 && cp_data.attached && !cp_data.asked && !cp_data.up && carries == 0);
+	cp_data.attach_only = false, carries = 1;
 
 	/* it stays on until it is told: here at the 400th second, in fewer looks */
 	memset(ipc, 0, 0x300000);

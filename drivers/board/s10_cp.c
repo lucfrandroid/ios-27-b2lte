@@ -30,6 +30,8 @@
  *   10           also, on kern.hakios.cp=10, in place of 9: the same without an end; kern.hakios.cp=0 switches the modem off, at
  *                any level from 4. Refused where iOS may sleep by itself (syssleep=1 or 3)
  *
+ * With s10_cell (iOS' own telephony) 9 and 10 only attach: no connection is asked for and en1 is not used.
+ *
  * With 9 and 10 the SIM is also asked, once it is open, whose it is (s10_cp_card.h), and root's cellular (userland/cellular) chooses the
  * APN from iOS' own carrier settings. Texts are taken only after kern.hakios.cp_sms=1 (s10_cp_text.h); that daemon keeps them.
  *
@@ -599,6 +601,7 @@ talk_done(struct cp_link *l, struct cp_files *files)
 	cp_pin_end(l);
 	cp_card_end();
 	cp_imei_end();
+	cp_service_end();
 	/* what it read and wrote names the phone */
 	(void)memset_s(l, sizeof(*l), 0, sizeof(*l));
 	(void)memset_s(files->nv, CP_NV_BYTES, 0, CP_NV_BYTES);
@@ -792,6 +795,31 @@ hakios_s10_imei(char to[16])
 	return cp_imei_give(to);
 }
 
+/*
+ * The PIN typed in iOS' own window, through the app's own door (s10_cp_sim.h): the same one try, under the same conditions. True: it is on its
+ * way, and hakios_s10_pin_result() says what became of it; false: refused, the SIM does not hear of it. The caller wipes DIGITS
+ */
+bool
+hakios_s10_pin(const uint8_t *digits, uint32_t n)
+{
+	bool good;
+
+	return cp_talking && cp_pin_take(digits, n, &good) && good;
+}
+
+uint32_t
+hakios_s10_pin_result(void)
+{
+	return cp_sim.result;
+}
+
+/* What the modem says of the network, for iOS' telephony alone; false: the modem is off or says nothing. The caller wipes TO */
+bool
+hakios_s10_service(struct hakios_cp_service *to)
+{
+	return cp_service_give(to) && cp_talking;
+}
+
 /* What the app that asks for the PIN shows: cp_sim_state(); nothing of the PIN */
 static int
 cp_sim_sysctl SYSCTL_HANDLER_ARGS
@@ -915,7 +943,7 @@ void
 hakios_s10_cp_init(void)
 {
 	const struct hakios_board *b = hakios_board();
-	uint32_t on = 0;
+	uint32_t on = 0, cell = 0;
 
 	/*
 	 * s10_cp=N 0 (default) nothing read; 1 a look at the modem on sysctl kern.hakios.cp=1, read only, in the log: its power, its
@@ -934,5 +962,6 @@ hakios_s10_cp_init(void)
 		return;
 	}
 	cp_level = on;
+	cp_data.attach_only = PE_parse_boot_argn("s10_cell", &cell, sizeof(cell)) && cell != 0;
 	hakios_say("s10_cp: s10_cp=%u: sysctl kern.hakios.cp=1 looks at the modem%s\n", on, on >= 3 ? ", 2 loads it, 3 STARTS it (4 and 6 to 10 too, if s10_cp is as high), 5 reads its settings" : on >= 2 ? ", 2 loads it, not started" : "");
 }

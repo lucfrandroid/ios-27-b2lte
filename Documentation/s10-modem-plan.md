@@ -306,7 +306,7 @@ model, not from `baseband-chipset`, so our library shows it, and it alone, an iP
 **First proof** (`s10_cell=1`, off by default; run in boot-hw86, "No Service"): `drivers/iokit/BoardBaseband.cpp` shows CommCenter a modem,
 `s10_cp_qmi.h` answers it, and the SIM's state is the one the modem last gave: absent, wants its PIN (with the tries left), wants its PUK,
 blocked, open. Modem off: no SIM. All else is answered "not supported": the SIM's files, the network, data, texts. The PIN typed in
-iOS' own sheet is refused without reaching the SIM: no try is used; the app SIM PIN stays the way. CommCenter's job has
+iOS' own sheet was refused then without reaching the SIM. CommCenter's job has
 `_LimitLoadToBootarg`, which iOS 27's launchd obeys: without `s10_cell` it is not loaded, and the kernel shows nothing. (launchd looks at the name only: leave the argument out, `s10_cell=0` is not enough.)
 
 In the images: `CELL_JOBS=s10_cell` and `INJECT_MORE="/hakios/lib/libhakios-commcenter.dylib CommCenter"` in the environment of
@@ -321,15 +321,30 @@ checked, kept in memory, wiped with the modem's end, and never logged. If CommCe
 is known, that pipe is told that the modem started (QMI control `27`), and CommCenter begins afresh and asks again. One IMEI is given: the
 first. Who else gets it, and who sends it: `OPEN_QUESTIONS-modem.md`.
 
+**What boot-hw87 showed.** iOS went from no SIM to "SIM locked", showed its own PIN sheet, and took the SIM as ready once the app had opened it.
+
+**The PIN from iOS' sheet** (`0b 26`, from boot-hw88's build on). It goes through the app's one door (`s10_cp_sim.h`): one send for each start of the phone, app and
+iOS together, only while the SIM wants its PIN with 3 tries left. iOS waits 43 s for this answer, so it is held until the SIM says what became
+of it (30 s at most): right, or wrong (`0C`), with the tries really left. Any other request gets "denied" (`52`) at once. In its code CommCenter
+does not ask again after a failure. After a success it *does* keep the PIN, by the card's number (ICCID), and gives it by itself to a SIM that
+is locked again; without the number it neither keeps nor gives it. So **the ICCID is not to be given to iOS** without the owner's yes to that.
+
+**Registration and signal** (from the same build on), from what the modem said last (`s10_cp_service.h`): `03 45` (0 is the first SIM), notices `03 4e` and `03 51`,
+answers `03 4d` and `03 4f`. The modem's states as iOS' service: 2, 32, 34 at home, and 6 abroad: service; 7 and 10 (emergency calls only)
+and 4 and 9 (denied, marked as forbidden): **limited**, neither calls nor data; everything else: none. The network's code is given, its area and cell
+are not. No bars on UMTS: the form of its Ec/N0 is not settled.
+
+**Beside CommCenter, `s10_cp=9` and `10` only attach** (`s10_cell` set): no connection is asked for and `en1` is not used, so iOS gets no way out
+beside its own. The attach is what registers on 4G, so it is needed to see "at home"; level 8 stays limited.
+
 **Still "not supported", by what each holds back** (message numbers from `libCommCenterMCommandDrivers`):
 
 | For | Questions |
 | --- | --- |
 | No SIM, SIM locked | none left known: `0b 2e`, `0b 2f`, `02 54`, `02 25` are answered |
-| SIM ready | `0b 20`, `0b 21`, `0b 24`: the SIM's files; the PIN from iOS' sheet: `0b 26` |
-| Operator's name | `03 45` (whose subscription), `03 44`, `03 4e` |
-| Registration | `03 45`, `03 33`, `03 34`, `03 4e`; `03 24` and `03 4d` are answered "not registered" |
-| Bars | `03 45`, `03 4f` |
+| SIM ready | `0b 20`, `0b 21`, `0b 24`: the SIM's files |
+| Operator's name | `03 44`; iOS may know the name from the network's code |
+| Registration | `03 33`, `03 34`: the choice of network, never passed on; `03 24` is answered "not registered" (iOS did not ask it) |
 | Data | `01 af`, `01 a2`, `01 20`, `2a 24`, `2a 25`, `2a 27`, `2a 38` |
 | Texts | `05 4c`, then the rest of WMS |
 | Not to be answered | `e2 b001`, `e2 b00c`: Apple's activation of the modem |
@@ -341,8 +356,8 @@ there. Read in its code: without a ticket it goes on. So no faked activation is 
 **Next, in this order**, each from real values of the modem:
 
 1. SIM files (ICCID, IMSI: given to iOS, never logged): "SIM ready", the carrier bundle and its APN. 3 to 5 days
-2. The PIN from iOS' sheet: one try, only with three left, as today. 1 day
-3. Network: operator, registration, bars (QMI NAS). 3 to 5 days
+2. The PIN from iOS' sheet: written, to be tested
+3. Network: registration and bars (QMI NAS): written, to be tested; the operator's name if iOS does not find it
 4. Data (QMI WDS) by `pdp_ip0`. 1 to 2 weeks
 5. Texts (QMI WMS). 1 week, if the operator sends them without IMS
 

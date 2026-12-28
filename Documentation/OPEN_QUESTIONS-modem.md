@@ -68,7 +68,12 @@ For `drivers/board/s10_cp*`. The way and what is known: [s10-modem-plan.md](s10-
   - what it logs: masked by `components/cellular/log_mask.h`, 1500 lines at its start without the chattiest parts, then two a second;
   - whether a pipe told "the modem started" (QMI control `27`, for the IMEI) is taken as well as its code says: every client gets a new number
     and asks again. Once for each start of the modem, never run;
-  - which value names a subscription in `03 45`, `09 44`, `05 4c`: not read; they stay refused;
+  - which value names a subscription in `09 44`, `05 4c`: not read; they stay refused. In `03 45` 0 is the first SIM;
+  - whether iOS shows an operator without the SIM's own numbers (IMSI, ICCID), which it is not given;
+  - the SIM's files (`0b 20`, `21`, `24`): refused. The ICCID would let CommCenter keep the PIN and give it again by itself (read in its code); the
+    IMSI names the owner. Both are the owner's to decide; the harmless ones (service table, operator's name, groups) are not written;
+  - the PUK's tries: the modem was not asked, iOS is told 0;
+  - whether the signal's first byte is the RSSI on 4G too: taken so, as its library does;
   - what it asks Apple's servers. Read in its code: a certificate of the device, with its identifiers, by way of mobileactivationd, before a
     baseband ticket and before it registers for pushes: our library answers "none" and nothing is sent. Not followed to the end: eSIM and
     carrier assets (MobileAsset), pushes through apsd;

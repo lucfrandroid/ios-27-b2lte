@@ -7,8 +7,14 @@
  * 2026 Corey Cusick), whose kernel changes it; here it is found by its name, and left alone unless its code is the one read in
  * 24B119: a value worked out once, then given back.
  *
- * Nothing else of CommCenter is changed: not what it says to Apple, nor its activation.
+ * And one request is not made: CommCenter asks mobileactivationd for a certificate of the device from Apple (DeviceIdentity's "BAA"),
+ * whose options name the device's identifiers and hardware. This phone has none to give that would be true: it is told that
+ * there is no certificate, as without a network, and what needs one (a baseband ticket, some carriers' services) does without.
+ *
+ * Nothing else of CommCenter is changed: nothing is made up for Apple, and its activation is as it finds it.
  */
+#include <CoreFoundation/CoreFoundation.h>
+#include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <libkern/OSCacheControl.h>
 #include <mach/mach.h>
@@ -43,3 +49,24 @@ modem_needs_no_firmware(void)
 	vm_protect(mach_task_self(), page, len, 0, VM_PROT_READ | VM_PROT_EXECUTE);
 	sys_icache_invalidate(w, sizeof(no));
 }
+
+typedef void (^certificate_told)(CFTypeRef key, CFArrayRef certificates, CFErrorRef error);
+extern void DeviceIdentityIssueClientCertificateWithCompletion(dispatch_queue_t queue, CFDictionaryRef options, certificate_told told) __attribute__((weak_import));
+
+static void
+no_certificate(dispatch_queue_t queue, __unused CFDictionaryRef options, certificate_told told)
+{
+	fprintf(stderr, "hakios: commcenter: a certificate of the device wanted from Apple: not asked for\n");
+	dispatch_async(queue != NULL ? queue : dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+		CFErrorRef error = CFErrorCreate(NULL, CFSTR("hakios"), 1, NULL);
+
+		told(NULL, NULL, error);
+		CFRelease(error);
+	});
+}
+
+__attribute__((used)) static struct {
+	const void *ours, *theirs;
+} interposed[] __attribute__((section("__DATA,__interpose"))) = {
+	{ (const void *)no_certificate, (const void *)DeviceIdentityIssueClientCertificateWithCompletion },
+};

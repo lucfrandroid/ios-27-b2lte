@@ -300,7 +300,7 @@ main(void)
 						give_apn(&card);
 					}
 					memset_s(&card, sizeof(card), 0, sizeof(card));
-				} else if (errno != EAGAIN) {
+				} else if (errno != EBUSY) {
 					printf("cellular: nothing to do: %s\n", strerror(errno));       /* no modem, or not s10_cp=9 */
 					return 0;
 				}

@@ -850,7 +850,7 @@ cp_card_sysctl SYSCTL_HANDLER_ARGS
 		return ENOTSUP;
 	}
 	if (!__atomic_load_n(&cp_card.ready, __ATOMIC_ACQUIRE)) {
-		return EAGAIN;
+		return EBUSY;          /* not EAGAIN: XNU's sysctl() asks again for ever */
 	}
 	return SYSCTL_OUT(req, &cp_card.give, sizeof(cp_card.give));
 }
@@ -877,7 +877,7 @@ cp_text_sysctl SYSCTL_HANDLER_ARGS
 		return ENOTSUP;
 	}
 	if (!cp_text_oldest(&text)) {
-		return EAGAIN;
+		return EBUSY;          /* not EAGAIN: XNU's sysctl() asks again for ever */
 	}
 	error = SYSCTL_OUT(req, &text, sizeof(text));
 	cp_wipe(&text, sizeof(text));

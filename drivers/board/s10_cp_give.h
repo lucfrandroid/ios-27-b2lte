@@ -13,7 +13,7 @@
 #define CP_ICCID_DIGITS 13u             /* as many as the longest name of a carrier bundle has; not the whole number */
 #define CP_TEXT_BYTES   255u
 
-/* kern.hakios.cp_card: what a carrier's settings are chosen by. EAGAIN until the SIM has said it */
+/* kern.hakios.cp_card: what a carrier's settings are chosen by. EBUSY until the SIM has said it */
 struct hakios_cp_card {
 	uint32_t version;
 	uint8_t code_digits;                    /* 5 or 6, how many of code are the operator's; 0: the SIM did not say */
@@ -23,7 +23,7 @@ struct hakios_cp_card {
 	char iccid[CP_ICCID_DIGITS + 1];        /* how its card's number begins */
 };
 
-/* kern.hakios.cp_text: the oldest text that is not kept yet; EAGAIN: none. Its number written back: it is kept, tell the network */
+/* kern.hakios.cp_text: the oldest text that is not kept yet; EBUSY: none. Its number written back: it is kept, tell the network */
 struct hakios_cp_text {
 	uint32_t version, number;
 	uint8_t kind, reference, n;

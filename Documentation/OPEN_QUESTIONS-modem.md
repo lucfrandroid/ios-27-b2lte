@@ -61,7 +61,9 @@ For `drivers/board/s10_cp*`. The way and what is known: [s10-modem-plan.md](s10-
   - whether it stays up, and what it draws; each start of it is a few lines `s10_cell:` in the log;
   - whether iOS says "SIM locked" or "ready" while the SIM's files are refused: it may want the ICCID first;
   - whether `mav20` with an iPhone 11's other tables is enough: known only from hakios-alioth27's notes;
-  - whether it asks Apple's servers for a baseband ticket, and what it does when refused;
+  - what it asks Apple's servers. Read in its code: a certificate of the device, with its identifiers, by way of mobileactivationd, before a
+    baseband ticket and before it registers for pushes: our library answers "none" and nothing is sent. Not followed to the end: eSIM and
+    carrier assets (MobileAsset), pushes through apsd;
   - the application's identifier in the card status is the standard's prefix, not this SIM's.
 - **After it is off**, the settings copied to 0xF5600000 stay in RAM until the phone restarts: that memory is not written again,
   since EL3 may keep it shut after a start.

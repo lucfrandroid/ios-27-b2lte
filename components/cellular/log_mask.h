@@ -11,13 +11,16 @@ static const char *const mask_words[] = {
 	"plmn", "mcc", "mnc", " spn", "gid1", "gid2", "ecid", "udid", "chipid", "serial", "csn", "ssid", "device name", "devicename",
 	"username", "account", "ticket", "nonce", "certificate", "token", "pincode", "pin code", "puk code", "latitude", "longitude", "cell id",
 	"cellid", "address", "contact", "message body", "sip:", "tel:", "@",
+	/* which programs the owner uses, and when */
+	"bundleid", "foreground app", "screen app", "front app", "frontapp", "frontmost", "app:", "client [",
 };
 
 /*
  * `line`, ended by a zero, is changed in place; false: not to be printed. Only the lines that os_log starts (a date, ... "] ") and ours
  * pass: what follows on other lines may be a value whose name was on the one before. A word with three digits or more, a run of bytes
- * in hexadecimal and what is in quotes become '#'; an IOKit error (0xe and seven digits) stays. A line that still has 14 digits or
- * more, one or two at a time, is not printed: a number such as the IMEI may be in it, taken apart.
+ * in hexadecimal and what is in quotes become '#', and so does a program's name of the form a.b.c outside
+ * the "[...]" a line begins with; an IOKit error (0xe and seven digits) stays. A line that still has 14 digits or more, one or two at a
+ * time, is not printed: a number such as the IMEI may be in it, taken apart.
  */
 static bool
 log_mask(char *line)
@@ -44,6 +47,8 @@ log_mask(char *line)
 		}
 		memmove(line, from + 2, strlen(from + 2) + 1);
 	}
+	const char *const text = line[0] == '[' && strchr(line, ']') != NULL ? strchr(line, ']') : line;        /* it stays: it is written behind r */
+
 	for (char *r = line; *r != 0;) {
 		size_t len = 0, digits = 0, hex = 0;
 
@@ -58,6 +63,18 @@ log_mask(char *line)
 			digits += isdigit((unsigned char)r[len]) != 0;
 			hex += isxdigit((unsigned char)r[len]) != 0;
 			len++;
+		}
+		if (r >= text && len != 0) {
+			size_t end = len, dots = 0;
+
+			while (isalnum((unsigned char)r[end]) || r[end] == '-' || r[end] == '_' || (r[end] == '.' && isalnum((unsigned char)r[end + 1]))) {
+				dots += r[end++] == '.';
+			}
+			if (dots >= 2) {
+				*w++ = '#';
+				r += end;
+				continue;
+			}
 		}
 		if (len == 0) {
 			if ((unsigned char)*r >= 0x80) {        /* a name in another alphabet */

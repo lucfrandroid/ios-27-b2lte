@@ -38,6 +38,14 @@ main(void)
 	is(H "bytes 31:32", "bytes #");
 	is(H "called \"Jo's phone\" now", "called # now");
 	is(H "called 'Jo", "called #");
+	/* which programs are used */
+	is(H "[cu.policy] Process screen app: org.example.diary", NULL);
+	is(H "[ul] BundleID: org.example.diary is no longer a foreground app", NULL);
+	is(H "[ct.server] Client [diary (81)] (cid=4) registered", NULL);
+	is(H "[stw.ctr] [Frontmost] Apps changed", NULL);
+	is(H "[pkt] for org.example.my-diary: allowed", "[pkt] for #: allowed");
+	is(H "[pkt] org.example.diary", "[pkt] #");
+	is(H "[sim.deact.tracker.1] waits... done", "[sim.deact.tracker.1] waits... done");
 	is(H "doesn't wait", "doesn't wait");
 	is(H "for Zo\xc3\xab", "for Zo#");
 	/* an IMEI, a made up one, in every form: as it is, in groups, BCD as in the card's and the modem's files, hexadecimal, digit by digit */

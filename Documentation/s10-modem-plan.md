@@ -349,9 +349,16 @@ beside its own. The attach is what registers on 4G, so it is needed to see "at h
 | Texts | `05 4c`, then the rest of WMS |
 | Not to be answered | `e2 b001`, `e2 b00c`: Apple's activation of the modem |
 
-**Activation.** CommCenter has a gate, "Waiting to exit airplane mode": it waits when activation is on, the baseband is not activated *and* a ticket is
-there. Read in its code: without a ticket it goes on. So no faked activation is known to be needed, and none is made: Apple's own requests get
-"not supported". If registration later turns out to need one, this way stops there.
+**Activation: iOS' own way to "service" and to data stops here.** Registering needs none (boot-hw88: CommCenter reached `kRegisteredHome` on LTE,
+and stayed there until the modem was switched off). What follows does, read in CommCenter 24B119:
+
+- the operator's name is not worked out while the baseband is "not activated" or not "service provisioned" (0x10157513c, the two "Operator name
+  change aborted" lines), so the status has no name to show. That this is all "No Service" is made of was not seen on the phone;
+- mobile data is "attached" only when the modem says so *and* the state is provisioned (0x101572e68). In boot-hw88 it stayed `kUnknown`.
+
+The modem tells both in one message, the indication of `e2 b00c` (`bsp::ActivationRegister`, 0x24c07f2b8), after it took Apple's ticket (`e2 b00d`).
+The Shannon has no such thing; an answer from the kernel would be a made-up activation. None is given: `b001`, `b00c` stay "not supported".
+The SIM's own files (ICCID, IMSI) do not change this, so they are not given to iOS either.
 
 **Next, in this order**, each from real values of the modem:
 

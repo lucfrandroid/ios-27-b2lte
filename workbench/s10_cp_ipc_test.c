@@ -242,8 +242,13 @@ script_asked(uint32_t t)
 		struct seen r = find(235, 0);
 
 		for (; *r.rp != *r.wp; *r.rp = (uint16_t)((*r.rp + 1u) % r.count), asked++) {
-			const uint8_t *f = ipc + word(r.addresses + *r.rp * 4u), *q = questions[asked % 4];
+			const uint8_t *f = ipc + word(r.addresses + *r.rp * 4u), *q = questions[(asked - 1) % 4];
 
+			if (asked == 0) {       /* first its IMEI, a question; the answer is a made up one */
+				assert(f[2] == 12 && memcmp(f + 4, "\x08\0\1\0\x0A\3\2\1", 8) == 0);
+				say(235, 0xF8, (const uint8_t *)"\x18\0\1\0\x0A\3\2\1\x0F" "490154203237518", 24, 28);
+				continue;
+			}
 			assert(t > 10000 && f[1] == 235 && f[2] == q[0] + 4 && f[4] == q[0] && f[6] == asked + 1 && f[7] == 0);
 			assert(memcmp(f + 8, q + 4, q[0] - 4u) == 0);
 		}
@@ -409,6 +414,30 @@ answer(uint8_t group, uint8_t index, uint8_t type, const void *data, uint32_t n)
 
 	cp_card_told(&m);
 	cp_text_told(1, &m);
+}
+
+/* the IMEI: known since the talk before; wiped; and answers that are none */
+static void
+number(void)
+{
+	static const struct { const char *data; uint32_t n; bool good; } answers[] = { { "\1\x0F" "490154203237518", 17, true },
+		{ "\1\x10" "490154203237518\0", 18, true }, { "\1\x10" "4901542032375186", 18, false }, { "\1\x0F" "490154203237519", 17, false },
+		{ "\1\x0F" "000000000000000", 17, false }, { "\1\x0F" "49015420323751", 16, false }, { "\1\0", 2, false }, { "\3\x0F" "490154203237518", 17, false } };
+	char to[16];
+
+	assert(cp_imei_give(to) && strcmp(to, "490154203237518") == 0);
+	for (uint32_t i = 0; i < sizeof(answers) / sizeof(answers[0]); i++) {
+		cp_imei_end();
+		assert(cp_imei.digits[0] == 0 && !cp_imei_give(to) && to[0] == 0);
+		cp_imei.waits = true;
+		cp_imei_told(1, &(struct cp_ipc){ 0x0A, 3, 2, answers[i].n, (const uint8_t *)answers[i].data });
+		assert(cp_imei_give(to) == answers[i].good);
+	}
+	/* refused: said once, not asked again */
+	cp_imei_end();
+	cp_imei.waits = true;
+	cp_imei_told(1, &(struct cp_ipc){ 0x80, 1, 2, 5, (const uint8_t *)"\x0A\3\2\1\x81" });
+	assert(cp_imei.over && !cp_imei_give(to));
 }
 
 /* a SIM asked whose it is, then texts; after a talk, on its rings */
@@ -735,9 +764,11 @@ main(void)
 	asking = true;
 	lines[0] = 0;
 	tells = now = 0;
-	assert(cp_talk(&l, &files, 25000, CP_ASK, &state) && state == TALK_ON && asked == 8 && cp_sim.door == DOOR_SHUT);
+	assert(cp_talk(&l, &files, 25000, CP_ASK, &state) && state == TALK_ON && asked == 9 && cp_sim.door == DOOR_SHUT);
 	assert(strstr(lines, "registration 08 05 type 3, 12 bytes 04 03 02\n") != NULL && strstr(lines, "refused, cause 15\n") != NULL && strstr(lines, "SIM state 05 01 type 3, 2 bytes 82 00\n") != NULL);
+	assert(strstr(lines, "ms: IMEI known\n") != NULL && strstr(lines, "0a 03 type 2, 17 bytes\n") != NULL && strstr(lines, "4901") == NULL && strstr(lines, "34 39") == NULL);
 	asking = false;
+	number();
 
 	/* a PIN: once, and only to a SIM that asks for it and has just said that it has 3 tries */
 	assert(pin_start(1, 3, false, 12000) == 1 && strstr(lines, "SIM lock, tries left last 05 08 type 2, 4 bytes 01 03 01 03\n") != NULL);

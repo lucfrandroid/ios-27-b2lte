@@ -406,6 +406,7 @@ cp_ask(struct cp_link *l, uint8_t group, uint8_t index, const uint8_t *data, uin
 #include "s10_cp_give.h"
 #include "s10_cp_sim.h"
 #include "s10_cp_card.h"
+#include "s10_cp_imei.h"
 #include "s10_cp_data.h"
 #include "s10_cp_text.h"
 #include "s10_cp_net.h"
@@ -450,7 +451,7 @@ cp_told(uint32_t t, const struct cp_ipc *m)
  * From the end of the boot words on, for ms at most: the handshake, then the modem's files served and its messages counted.
  * A message's contents are never said: they may name the phone, its owner or a network. Only files are answered.
  * CP_END: INIT_END is said, after which the modem works by itself, its radio too (Jesvi, on the S20); CP_HOLD stops short of
- * that. CP_ASK: also, every 10 s once it is on, questions: the SIM's state and its PIN's tries, the registration for calls and for
+ * that. CP_ASK: also its IMEI, once (s10_cp_imei.h), and every 10 s once it is on, questions: the SIM's state and its PIN's tries, the registration for calls and for
  * data. CP_PIN: also, the SIM's own every 5 s, and one PIN taken from the owner (s10_cp_sim.h).
  * CP_DATA: also, whose SIM it is (s10_cp_card.h), one connection asked for (s10_cp_data.h), its packets carried (s10_cp_net.h), and
  * texts taken if the owner turned that on (s10_cp_text.h). CP_STAY: also, no end but the
@@ -564,6 +565,7 @@ cp_talk(struct cp_link *l, struct cp_files *files, uint32_t ms, enum cp_much muc
 					}
 					cp_sim_told(t, &m);
 					cp_card_told(&m);
+					cp_imei_told(t, &m);
 					cp_text_told(t, &m);
 					cp_data_told(l, t, &m);
 					if (m.group == 1 && m.index == 1 && *state == TALK_UP) {
@@ -575,6 +577,9 @@ cp_talk(struct cp_link *l, struct cp_files *files, uint32_t ms, enum cp_much muc
 		}
 		if (*state != TALK_ON) {
 			continue;
+		}
+		if (much >= CP_ASK) {
+			cp_imei_step(l, t);
 		}
 		if (much >= CP_PIN) {
 			cp_pin_step(l, t);

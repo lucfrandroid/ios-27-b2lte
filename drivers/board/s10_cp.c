@@ -598,6 +598,7 @@ talk_done(struct cp_link *l, struct cp_files *files)
 {
 	cp_pin_end(l);
 	cp_card_end();
+	cp_imei_end();
 	/* what it read and wrote names the phone */
 	(void)memset_s(l, sizeof(*l), 0, sizeof(*l));
 	(void)memset_s(files->nv, CP_NV_BYTES, 0, CP_NV_BYTES);
@@ -611,6 +612,7 @@ talk_done(struct cp_link *l, struct cp_files *files)
 }
 
 uint32_t hakios_s10_sim(void);
+bool hakios_s10_imei(char to[16]);
 static volatile bool cp_talking;         /* what the SIM said is of now */
 
 static uint32_t
@@ -781,6 +783,13 @@ uint32_t
 hakios_s10_sim(void)
 {
 	return cp_talking ? cp_sim_state() : UINT32_MAX;
+}
+
+/* This phone's own IMEI, as its modem says it, for iOS' telephony alone; false: not known. The caller wipes TO */
+bool
+hakios_s10_imei(char to[16])
+{
+	return cp_imei_give(to);
 }
 
 /* What the app that asks for the PIN shows: cp_sim_state(); nothing of the PIN */

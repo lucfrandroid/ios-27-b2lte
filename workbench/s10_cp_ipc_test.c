@@ -137,10 +137,19 @@ cp_say(const char *format, ...)
 }
 
 static void script(uint32_t t);
+
+static uint32_t clock_ms, late;         /* late: by how much each wait outlasts what was asked */
+
+static uint32_t
+cp_now_ms(void)
+{
+	return clock_ms;
+}
+
 static void
 cp_wait_ms(uint32_t ms)
 {
-	(void)ms;
+	clock_ms += ms + late;
 	now++;
 	if (booting) {
 		/* the places the phone's Android kernel uses, as numbers: a wrong one in the driver must not be right here too */
@@ -218,8 +227,8 @@ static void
 script_asked(uint32_t t)
 {
 	static const uint8_t power_up[] = { 8, 0, 1, 0, 1, 1, 3, 0xAD }, sim[] = { 9, 0, 2, 0, 5, 1, 3, 0x82, 0 };
-	/* its last bytes would be the place */
-	static const uint8_t place[] = { 19, 0, 3, 0, 8, 5, 3, 4, 3, 2, 0, 0xCA, 0xFE, 0xCA, 0xFE, 0xCA, 0xFE, 0xCA, 0xFE };
+	/* its last bytes are the place, but for a refusal's cause among them */
+	static const uint8_t place[] = { 19, 0, 3, 0, 8, 5, 3, 4, 3, 2, 0, 0xCA, 0xFE, 0xCA, 0xFE, 0xCA, 0xFE, 15, 0xFE };
 	static const uint8_t questions[4][16] = { { 7, 0, 1, 0, 5, 1, 2 }, { 16, 0, 1, 0, 5, 8, 2, 1, 3 },
 		{ 9, 0, 2, 0, 8, 5, 2, 0xFF, 2 }, { 9, 0, 3, 0, 8, 5, 2, 0xFF, 3 } };
 
@@ -319,7 +328,7 @@ static void
 script_data(uint32_t t)
 {
 	static const uint8_t power_up[] = { 8, 0, 1, 0, 1, 1, 3, 0xAD }, abroad[] = { 10, 0, 1, 0, 8, 5, 3, 4, 3, 6 },
-		calls[] = { 10, 0, 1, 0, 8, 5, 3, 4, 2, 2 }, home[] = { 10, 0, 1, 0, 8, 5, 3, 4, 3, 2 };
+		calls[] = { 10, 0, 1, 0, 8, 5, 3, 4, 2, 2 }, limited[] = { 10, 0, 1, 0, 8, 5, 3, 0x21, 3, 7 }, home[] = { 10, 0, 1, 0, 8, 5, 3, 4, 3, 2 };
 	static const uint16_t length[4] = { 337, 10, 149, 248 };
 	static const uint8_t index[4] = { 0x14, 3, 1, 4 };
 
@@ -327,9 +336,10 @@ script_data(uint32_t t)
 		modem_says(t == 5 ? 0xC1 : 0xC8);
 	} else if (t == 100) {
 		say(235, 0xF8, power_up, sizeof(power_up), sizeof(power_up) + 4);
-		say(235, 0xF8, abroad, sizeof(abroad), sizeof(abroad) + 4);
+		say(235, 0xF8, (const uint8_t *)"\x09\0\1\0\5\1\3\x83\0", 9, 13);      /* the SIM is open, as it says at last */
+		say(235, 0xF8, abroad_only ? abroad : limited, sizeof(abroad), sizeof(abroad) + 4);
 		say(235, 0xF8, calls, sizeof(calls), sizeof(calls) + 4);
-	} else if (t == 2000 && !abroad_only) {
+	} else if (t == 12000 && !abroad_only) {
 		say(235, 0xF8, home, sizeof(home), sizeof(home) + 4);
 	} else if (t > 100) {
 		struct seen r = find(235, 0);
@@ -337,10 +347,17 @@ script_data(uint32_t t)
 		for (; *r.rp != *r.wp; *r.rp = (uint16_t)((*r.rp + 1u) % r.count)) {
 			const uint8_t *m = ipc + word(r.addresses + *r.rp * 4u) + 4;
 
+			if (m[4] == 0x0A) {             /* whose SIM */
+				say(235, 0xF8, (const uint8_t *)"\x17\0\1\0\x0A\2\2\x0F" "999019876543210", 23, 27);
+			} else if (m[4] == 8 && m[5] == 3) {    /* the network heard: of another country in the first run */
+				say(235, 0xF8, abroad_only ? (const uint8_t *)"\x10\0\1\0\x08\3\2\2\7\x21" "99802#" :
+				    (const uint8_t *)"\x10\0\1\0\x08\3\2\2\7\x21" "99902#", 16, 20);
+			}
 			if (m[4] != 0x0D) {
 				continue;
 			}
-			assert(t >= 2000 && data_seen < 4 && m[0] == (length[data_seen] & 0xFF) && m[1] == length[data_seen] >> 8);
+			/* the attach at the first answer, before any registration, if the SIM's country is known; the connection after it */
+			assert(t >= (data_seen < 2 ? 10000 : 12000) && (data_seen >= 2 || t < 11000 || cp_card.give.code[0] == 0) && data_seen < 4 && m[0] == (length[data_seen] & 0xFF) && m[1] == length[data_seen] >> 8);
 			assert(m[5] == index[data_seen] && m[6] == 3 && m[7] == 1);
 			if (data_seen == 0) {
 				assert(m[8] == 1 && m[9] == 2 && strcmp((const char *)m + 10, "internet.test") == 0 && m[0x14F] == 2 && m[0x86] == 0);
@@ -695,6 +712,17 @@ main(void)
 	lines[0] = 0;
 	tells = now = 0;
 	assert(cp_talk(&l, &files, 1000, CP_HOLD, &state) && state == TALK_UP && tells == 1);
+	/* 1000 ms are 1000 ms, however long each wait lasts */
+	clock_ms = 0, late = 1;
+	lines[0] = 0;
+	memset(ipc, 0, 0x300000);
+	tells = now = 0;
+	assert(cp_talk(&l, &files, 1000, CP_HOLD, &state) && clock_ms == 1000 && now == 500);
+	late = 0;
+	lines[0] = 0;
+	memset(ipc, 0, 0x300000);
+	tells = now = 0;
+	assert(cp_talk(&l, &files, 1000, CP_HOLD, &state));
 	assert(strstr(strstr(lines, ": c8 (PHONE_START)\n") + 1, ": c8 (PHONE_START)\n") == NULL);
 	assert(strstr(lines, "c8 (PHONE_START) said 11 times more\n") != NULL);
 	memset(ipc, 0, 0x300000);
@@ -708,7 +736,7 @@ main(void)
 	lines[0] = 0;
 	tells = now = 0;
 	assert(cp_talk(&l, &files, 25000, CP_ASK, &state) && state == TALK_ON && asked == 8 && cp_sim.door == DOOR_SHUT);
-	assert(strstr(lines, "registration 08 05 type 3, 12 bytes 04 03 02\n") != NULL && strstr(lines, "SIM state 05 01 type 3, 2 bytes 82 00\n") != NULL);
+	assert(strstr(lines, "registration 08 05 type 3, 12 bytes 04 03 02\n") != NULL && strstr(lines, "refused, cause 15\n") != NULL && strstr(lines, "SIM state 05 01 type 3, 2 bytes 82 00\n") != NULL);
 	asking = false;
 
 	/* a PIN: once, and only to a SIM that asks for it and has just said that it has 3 tries */
@@ -729,6 +757,7 @@ main(void)
 		lines[0] = 0;
 		tells = now = 0;
 		assert(cp_talk(&l, &files, 30000, CP_DATA, &state) && state == TALK_ON);
+		assert((strstr(lines, "the network heard is another of its country") != NULL) == (i == 1) && strstr(lines, "999") == NULL);
 		assert(cp_data.up == (i == 1) && data_seen == i * 4u);
 	}
 	assert(memcmp(&cp_data.session, "\x0A\x14\x1E\x28\x09\x09\x09\x09\0\0\0\0\x78\x05", 14) == 0);
@@ -745,7 +774,7 @@ main(void)
 
 	/* it stays on until it is told: here at the 400th second, in fewer looks */
 	memset(ipc, 0, 0x300000);
-	data_seen = 0, cp_data.given = APN_SET, cp_data.home = false;
+	data_seen = 0, cp_data.given = APN_SET, cp_data.home = cp_data.attached = cp_data.asked = false;
 	lines[0] = 0;
 	tells = now = seconds = 0, stop_at = 400;
 	assert(cp_talk(&l, &files, UINT32_MAX, CP_STAY, &state) && state == TALK_ON && !l.carried && carries == 2);

@@ -24,8 +24,9 @@
  *   7            also, on kern.hakios.cp=7, in place of 6: for a minute, and asked for the SIM's state, its PIN's tries and its registration
  *   8            also, on kern.hakios.cp=8, in place of 7: for five minutes, and one PIN, typed by the owner in our app SIM PIN
  *                (userland/sim-pin), given to the SIM when it asks for one and has 3 tries left (s10_cp_sim.h)
- *   9            also, on kern.hakios.cp=9, in place of 8: once registered at home, never abroad, one mobile data connection asked
- *                for on the APN of kern.hakios.cp_apn, (s10_cp_data.h), its packets carried by en1 (s10_cp_net.h, cell.c): what iOS sends goes out
+ *   9            also, on kern.hakios.cp=9, in place of 8: the 4G attach, on a network of the SIM's own country, then, once
+ *                registered at home, never abroad, one mobile data connection asked for on the APN of kern.hakios.cp_apn (s10_cp_data.h),
+ *                its packets carried by en1 (s10_cp_net.h, cell.c): what iOS sends goes out
  *   10           also, on kern.hakios.cp=10, in place of 9: the same without an end; kern.hakios.cp=0 switches the modem off, at
  *                any level from 4. Refused where iOS may sleep by itself (syssleep=1 or 3)
  *
@@ -207,6 +208,15 @@ cp_go_on(void)
 		thread_call_enter_delayed(cp_dog, deadline);
 	}
 	return true;
+}
+
+static uint32_t
+cp_now_ms(void)
+{
+	uint64_t ns;
+
+	absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+	return (uint32_t)(ns / NSEC_PER_MSEC);
 }
 
 static int

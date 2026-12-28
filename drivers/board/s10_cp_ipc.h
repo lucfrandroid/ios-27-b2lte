@@ -2,7 +2,7 @@
  * What the Galaxy S10's processor and its modem say to each other once the modem's boot code is done: the rings in the
  * shared memory, the handshake, and the modem's requests for files (s10_cp_rfs.h). Apart from the kernel so that a host
  * test plays the modem (workbench/s10_cp_ipc_test.c). The file that includes this one defines the functions s10_cp_start.h
- * names, and cp_carry() and cp_go_on() below.
+ * names, and cp_carry(), cp_go_on() and cp_now_ms() below.
  *
  * Layout and order from LOS (s10_cp_start.h): include/sbd.h, link_device_memory_sbd.c, link_device_shmem.c, sipc5.h,
  * link_rx_pktproc.h, link_rx_zerocopy.c, mcu_ipc/shm_ipc.c; the channels from this phone's device tree (mif_pdata/iodevs).
@@ -74,6 +74,8 @@ struct cp_session;
 static void cp_carry(struct cp_link *l, const struct cp_session *s);
 /* each second of the talk. False: it is to end */
 static bool cp_go_on(void);
+/* a clock */
+static uint32_t cp_now_ms(void);
 
 static inline uint16_t
 cp_half(const uint8_t *p)
@@ -419,7 +421,8 @@ cp_told(uint32_t t, const struct cp_ipc *m)
 	static const struct { uint8_t group, index, bytes; const char *name; } known[] = { { 5, 1, 2, "SIM state" },
 		{ 5, 8, 4, "SIM lock, tries left last" },
 		{ 8, 5, 3, "registration" }, { 7, 6, 1, "signal, -dBm" }, { 1, 7, 1, "power" }, { 0x80, 1, 5, "answer to" },
-		{ 0x0D, 0x10, 3, "connection, its state, cause" } };
+		{ 0x0D, 0x10, 3, "connection, its state, cause" }, { 8, 0x0A, 1, "networks allowed" }, { 8, 2, 1, "choice of network" },
+		{ 8, 8, 1, "domain" } };
 	const char *name = "message";
 	char hex[16] = "";
 	uint32_t shown = 0;
@@ -436,6 +439,11 @@ cp_told(uint32_t t, const struct cp_ipc *m)
 		hex[i * 3 + 2] = "0123456789abcdef"[m->data[i] & 0xF];
 	}
 	cp_say("s10_cp: talk: %u ms: %s %02x %02x type %u, %u bytes%s\n", t, name, m->group, m->index, m->type, m->n, hex);
+	if (m->group == 8 && m->index == 5 && m->n > 10 && m->data[10] != 0) {          /* between the cell and its area: only this byte */
+		cp_say("s10_cp: talk: %u ms: registration: refused, cause %u\n", t, m->data[10]);
+	} else if (m->group == 0x0E && m->index == 3 && m->type == 1 && m->n > 8) {      /* IpcRxSatProactiveCmd; length, D0, length, 81 03 */
+		cp_say("s10_cp: talk: %u ms: the SIM's own program wants: command %02x, not answered\n", t, m->data[m->data[3] == 0x81 ? 8 : 7]);
+	}
 }
 
 /*
@@ -467,11 +475,13 @@ cp_said_again(uint32_t message, uint32_t times)
 static bool
 cp_talk(struct cp_link *l, struct cp_files *files, uint32_t ms, enum cp_much much, enum cp_talk *state)
 {
+	const uint32_t from = cp_now_ms();
 	uint32_t asked = 0, asked_sim = 0, ends = 0, last = 0, same = 0, step = 1, second = 0;
 	bool alive = true;
 
 	*state = TALK_NOTHING;
-	for (uint32_t t = 0; t < ms && !cp_given_up(); t += step, cp_wait_ms(step)) {
+	/* by the clock: 1 ms waits last longer, and 300000 of them outlasted the watchdog (boot-hw79) */
+	for (uint32_t t = 0; t < ms && !cp_given_up(); cp_wait_ms(step), t = cp_now_ms() - from) {
 		/* shortcut: looked at every 10 ms once it stays on; the mailbox's interrupt instead, when the battery's use is measured */
 		step = much == CP_STAY && *state == TALK_ON ? 10 : 1;
 		if (t - second >= 1000) {
@@ -582,7 +592,8 @@ cp_talk(struct cp_link *l, struct cp_files *files, uint32_t ms, enum cp_much muc
 		}
 		if (much >= CP_ASK && t - asked >= (t >= CP_SAID_MS ? 60000u : 10000u)) {
 			asked = t;
-			if (!cp_ask(l, 8, 5, (const uint8_t *)"\xFF\x02", 2) || !cp_ask(l, 8, 5, (const uint8_t *)"\xFF\x03", 2)) {
+			if (!cp_ask(l, 8, 5, (const uint8_t *)"\xFF\x02", 2) || !cp_ask(l, 8, 5, (const uint8_t *)"\xFF\x03", 2) ||
+			    (much >= CP_DATA && !cp_data_ask(l))) {
 				cp_say("s10_cp: talk: a question does not go\n");
 			}
 		}

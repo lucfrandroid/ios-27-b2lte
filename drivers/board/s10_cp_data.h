@@ -6,8 +6,13 @@
  * IpcTxDefinePdpContext, IpcTxSetPdpContext, IpcRxIpConfiguration, HandleIpAddr, IpcRxGprsCallStatus, IpcRxNetRegState. Their lengths
  * are the Galaxy S20's, and so are the order and the connection's number, 2 (Jesvi, tools/cellular/live-modem.c, MIT).
  *
- * Asked once, and only at home: roaming can cost money. The APN comes from the carrier's settings on the phone (userland/cellular),
- * or from the owner; neither it, nor its user and password, nor the address are ever logged.
+ * In the library's order (DataCallManager::DoSetInitialAttachApn, OnSetLteAttachProfileDone): the attach's APN and the attach do not wait
+ * for a registration. On 4G they are what registers: without them this phone's modem stayed at state 7, limited service (boot-hw79). Then
+ * the connection, once registered at home.
+ *
+ * Each asked once, and never abroad: roaming can cost money. So the attach waits until the network heard is of the SIM's own country, the
+ * first three digits of both codes, or the modem says that it is at home; the connection for the latter only. The APN comes from the
+ * carrier's settings on the phone (userland/cellular), or from the owner; neither it, nor its user and password, nor the address are ever logged.
  * shortcut: a connection that the network ends is not asked for again; do so, further and further apart, once one has been held
  */
 #ifndef HAKIOS_S10_CP_DATA_H
@@ -36,7 +41,9 @@ enum cp_given { APN_NONE, APN_WRITTEN, APN_SET, APN_USED };
 static struct cp_data {
 	struct cp_apn apn;
 	uint32_t given;                         /* enum cp_given; the sysctl's thread and the talk's both change it, by compare and swap */
-	bool home, up;
+	bool looked, attached, asked;           /* once each: cp_data_ask()'s settings, the attach, the connection */
+	bool home, abroad, up;
+	char network[5];                        /* the operator's code of the network heard, its first digits; never logged */
 	struct cp_session session;
 } cp_data;
 
@@ -88,16 +95,13 @@ cp_apn_set(const char *text)
 	return error;
 }
 
-/* The messages in their order; m holds 0x151 bytes. Their length, 0 past the last */
+/* The messages in their order, 0 to 3; m holds 0x151 bytes. Their length */
 static uint32_t
 cp_data_message(unsigned step, const struct cp_apn *a, uint8_t *m)
 {
 	static const struct { uint16_t length; uint8_t index, first; } message[] = { { 0x151, 0x14, 1 }, { 0xA, 3, 1 }, { 0x95, 1, 1 }, { 0xF8, 4, 1 } };
 	uint32_t length;
 
-	if (step >= sizeof(message) / sizeof(message[0])) {
-		return 0;
-	}
 	length = message[step].length;
 	memset(m, 0, length);
 	m[0] = (uint8_t)length;
@@ -159,6 +163,18 @@ cp_data_told(struct cp_link *l, uint32_t t, const struct cp_ipc *m)
 		cp_carry(l, NULL);
 	} else if (m->group == 8 && m->index == 5 && m->n >= 3 && m->data[1] == 3) {   /* registered for data: 2 at home, 6 abroad */
 		cp_data.home = m->data[2] == 2;
+		cp_data.abroad = m->data[2] == 6;
+	} else if (m->group == 8 && m->index == 3 && m->n >= 9) {       /* IpcRxNetServingNetworkGsm: state, kind, then the code */
+		bool good = true;
+
+		for (unsigned i = 0; i < sizeof(cp_data.network); i++) {
+			good = good && m->data[3 + i] >= '0' && m->data[3 + i] <= '9';
+		}
+		if (good) {
+			memcpy(cp_data.network, m->data + 3, sizeof(cp_data.network));
+		} else {
+			memset(cp_data.network, 0, sizeof(cp_data.network));
+		}
 	} else if (cp_session_read(m, &cp_data.session)) {
 		cp_data.up = true;
 		cp_say("s10_cp: data: %u ms: the network gave an IPv4 address (not shown) and %s name server, MTU %u\n", t,
@@ -167,24 +183,60 @@ cp_data_told(struct cp_link *l, uint32_t t, const struct cp_ipc *m)
 	}
 }
 
+/* the network heard is of the SIM's own country. shortcut: a country with several codes counts as several; list them when one needs it */
+static bool
+cp_data_country(void)
+{
+	return cp_data.network[0] != 0 && cp_card.give.code[0] != 0 && memcmp(cp_data.network, cp_card.give.code, 3) == 0;
+}
+
+static bool
+cp_data_send(struct cp_link *l, unsigned from, unsigned to)
+{
+	uint8_t m[0x151];
+
+	for (unsigned step = from; step < to; step++) {
+		const uint32_t n = cp_data_message(step, &cp_data.apn, m);
+
+		m[2] = ++l->number;
+		if (!cp_send(l, CH_IPC0, m, n)) {
+			cp_say("s10_cp: data: message %u does not go\n", step);
+			return false;
+		}
+	}
+	return true;
+}
+
+/* the network heard, and once three settings of the modem's that are only read: networks allowed, automatic choice, domain */
+static bool
+cp_data_ask(struct cp_link *l)
+{
+	const bool first = !cp_data.looked;
+
+	cp_data.looked = true;
+	return cp_ask(l, 8, 3, NULL, 0) && (!first || (cp_ask(l, 8, 0x0A, NULL, 0) && cp_ask(l, 8, 2, NULL, 0) && cp_ask(l, 8, 8, NULL, 0)));
+}
+
 /* every ms of the talk once the modem is on, when the owner asked for data */
 static void
 cp_data_step(struct cp_link *l, uint32_t t)
 {
-	uint8_t m[0x151];
-	uint32_t n;
-
-	if (!cp_data.home || !__sync_bool_compare_and_swap(&cp_data.given, APN_SET, APN_USED)) {
-		return;
-	}
-	for (unsigned step = 0; (n = cp_data_message(step, &cp_data.apn, m)) != 0; step++) {
-		m[2] = ++l->number;
-		if (!cp_send(l, CH_IPC0, m, n)) {
-			cp_say("s10_cp: data: message %u does not go\n", step);
+	if (!cp_data.attached && !cp_data.abroad && (cp_data.home || cp_data_country()) &&
+	    __sync_bool_compare_and_swap(&cp_data.given, APN_SET, APN_USED)) {
+		cp_data.attached = true;
+		if (!cp_data_send(l, 0, 2)) {
 			return;
 		}
+		cp_say("s10_cp: data: %u ms: the attach asked for, once; the network heard is %s\n", t, !cp_data_country() ? "the modem's home" :
+		    memcmp(cp_data.network, cp_card.give.code, 5) == 0 ? "the SIM's own" : "another of its country");
+		return;
 	}
-	cp_say("s10_cp: data: %u ms: a connection asked for, once\n", t);
+	if (cp_data.attached && !cp_data.asked && cp_data.home) {
+		cp_data.asked = true;
+		if (cp_data_send(l, 2, 4)) {
+			cp_say("s10_cp: data: %u ms: a connection asked for, once\n", t);
+		}
+	}
 }
 
 #endif /* HAKIOS_S10_CP_DATA_H */

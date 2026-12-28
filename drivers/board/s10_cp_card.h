@@ -176,7 +176,7 @@ cp_card_ask_file(struct cp_link *l)
 static void
 cp_card_step(struct cp_link *l, uint32_t t)
 {
-	if (cp_card.ready || (cp_card.step == CARD_CODE && !cp_card.waits && cp_sim.lock != 0 && cp_sim.lock != 0x82)) {
+	if (cp_card.ready || (cp_card.step == CARD_CODE && !cp_card.waits && cp_sim.lock != 0 && cp_sim.lock != 0x82 && cp_sim.lock != 0x83)) {
 		return;
 	}
 	if (cp_card.waits && t - cp_card.since >= CP_CARD_WAIT) {

@@ -1,6 +1,11 @@
 /*
  * libhakios-commcenter.dylib: in CommCenter, iOS' telephony, on the Galaxy S10 with s10_cell=1 (drivers/iokit/BoardBaseband.cpp).
  *
+ * CommCenter takes the modem's maker from the phone's model alone (libTelephonyUtilDynamic's table): N104AP, the identity here, has
+ * Intel's, and with it libBasebandManagerICE and its ARI, which never opens the two QMI pipes. Here, for this program only, that table
+ * is asked for D73AP: Qualcomm's, libBasebandManager, QMI. It is the model with which ios-guacamole's answers, ours too, were seen to
+ * give "No SIM" on this iOS. The model's name in its search for carrier updates, the one use found outside the phone, stays the phone's own.
+ *
  * CommCenter starts an iPhone's modem by giving it its firmware. The S10's has its own and is started by the kernel, so CommCenter
  * takes the way it has for a modem that needs none ("Faking bootup"): the one yes or no that decides it,
  * capabilities::abs::shouldBoot() in libTelephonyCapabilities, says no. That it is this one, ios-guacamole found (MIT, Copyright (c)
@@ -18,11 +23,86 @@
 #include <dlfcn.h>
 #include <libkern/OSCacheControl.h>
 #include <mach/mach.h>
+#include <fcntl.h>
+#include <pthread.h>
 #include <ptrauth.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+#include "log_mask.h"
+
+#define LINES           1500            /* to the console, for each start: the phone's log is not CommCenter's alone */
+#define MAKER_QUALCOMM  1
+
+/* With OS_ACTIVITY_DT_MODE (boot-arg exec_env) os_log writes to the standard error, values hidden elsewhere too: only log_mask()'s go on */
+static void *
+say_masked(void *in)
+{
+	char line[1024], last[1024] = "", out[260];
+	FILE *f = fdopen((int)(intptr_t)in, "r");
+	const int console = open("/dev/console", O_WRONLY | O_NOCTTY);
+
+	/* read to the end whatever happens: a full pipe would stop CommCenter */
+	for (int said = 0; f != NULL && fgets(line, sizeof(line), f) != NULL;) {
+		line[strcspn(line, "\n")] = 0;
+		if (console < 0 || said >= LINES || !log_mask(line) || strcmp(line, last) == 0) {
+			continue;
+		}
+		memcpy(last, line, sizeof(last));
+		said++;
+		const int n = snprintf(out, sizeof(out), "cc: %.240s\n", line);
+		(void)write(console, out, (size_t)n);
+	}
+	return NULL;
+}
+
+__attribute__((constructor(101))) static void
+say_what_it_does(void)
+{
+	int fd[2];
+	pthread_t t;
+
+	if (getenv("OS_ACTIVITY_DT_MODE") == NULL || pipe(fd) != 0) {
+		return;
+	}
+	if (pthread_create(&t, NULL, say_masked, (void *)(intptr_t)fd[0]) != 0) {
+		close(fd[0]);
+		close(fd[1]);
+		return;
+	}
+	pthread_detach(t);
+	dup2(fd[1], STDERR_FILENO);
+	close(fd[1]);
+	setvbuf(stderr, NULL, _IOLBF, 0);
+}
+
+__attribute__((constructor(102))) static void
+modem_is_spoken_to_in_qmi(void)
+{
+	void *lib = dlopen("/usr/lib/libTelephonyUtilDynamic.dylib", RTLD_LAZY);
+	const void *(*model)(void) = lib != NULL ? (const void *(*)(void))dlsym(lib, "TelephonyCapabilitiesGetHardwareModel") : NULL;
+	void (*set)(const char *) = lib != NULL ? (void (*)(const char *))dlsym(lib, "TelephonyCapabilitiesSetHardwareModelFromString") : NULL;
+	int (*work_out)(const void *) = lib != NULL ? (int (*)(const void *))dlsym(lib, "TelephonyRadiosDetermineRadio") : NULL;
+	int (*maker)(void) = lib != NULL ? (int (*)(void))dlsym(lib, "TelephonyRadiosGetRadioVendor") : NULL;
+	void *names = dlopen("/usr/lib/libTelephonyCapabilities.dylib", RTLD_LAZY);
+	struct string { char is[24]; } (*name)(void) = names != NULL ? (struct string (*)(void))dlsym(names, "_ZN12capabilities2ct10deviceNameEv") : NULL;
+	int before;
+
+	if (model == NULL || set == NULL || work_out == NULL || maker == NULL) {
+		fprintf(stderr, "hakios: commcenter: the modem's maker cannot be set: no QMI\n");
+		return;
+	}
+	before = maker();               /* first, so that what is worked out once is not worked out again after us */
+	if (name != NULL) {
+		(void)name();           /* worked out once, so before the change: the model named to Apple's servers stays the phone's */
+	}
+	set("D73AP");
+	(void)work_out(model());
+	fprintf(stderr, "hakios: commcenter: the modem's maker was %d, is %d%s\n", before, maker(), maker() == MAKER_QUALCOMM ? "" : ": no QMI");
+}
 
 __attribute__((constructor)) static void
 modem_needs_no_firmware(void)
@@ -48,6 +128,7 @@ modem_needs_no_firmware(void)
 	memcpy(w, no, sizeof(no));
 	vm_protect(mach_task_self(), page, len, 0, VM_PROT_READ | VM_PROT_EXECUTE);
 	sys_icache_invalidate(w, sizeof(no));
+	fprintf(stderr, "hakios: commcenter: the modem needs no firmware\n");
 }
 
 typedef void (^certificate_told)(CFTypeRef key, CFArrayRef certificates, CFErrorRef error);

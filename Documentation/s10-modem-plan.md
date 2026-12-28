@@ -300,7 +300,8 @@ looked at in 24B119 (this phone's cache and CommCenter) and in ports that run it
 
 The third is chosen. Two ports run it on iOS 27: guacamole (OnePlus 7 Pro) shows "No SIM" with a stable CommCenter, its kernel answering;
 hakios-alioth27 (Redmi K40, the identity we present) has, by its notes, both SIMs, the operator's name in Settings and
-registration, with a real Qualcomm modem. The ARI of the identity's own modem is less known: `baseband-chipset` = `mav20` in `/product` makes CommCenter speak QMI.
+registration, with a real Qualcomm modem. The identity's own modem is Intel's (ARI, less known): CommCenter picks the maker from the phone's
+model, not from `baseband-chipset`, so our library shows it, and it alone, an iPhone 14 Pro's (`components/cellular/inject_commcenter.c`).
 
 **First proof, written, not run on the phone** (`s10_cell=1`, off by default): `drivers/iokit/BoardBaseband.cpp` shows CommCenter a modem,
 `s10_cp_qmi.h` answers it, and the SIM's state is the one the modem last gave: absent, wants its PIN (with the tries left), wants its PUK,

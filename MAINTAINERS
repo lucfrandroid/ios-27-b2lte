@@ -395,6 +395,7 @@ F:	drivers/iokit/BoardBaseband.cpp
 F:	drivers/iokit/s10_cp_qmi.h
 F:	components/cellular/
 T:	workbench/s10_cp_qmi_test.c
+T:	workbench/cellular_log_mask_test.c
 D:	Documentation/s10-modem-plan.md
 K:	s10_cell
 

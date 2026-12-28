@@ -3,7 +3,8 @@
  * without it nothing here is made and iOS starts as before). For a Qualcomm modem CommCenter wants, each by its class name:
  *
  *   /baseband in the device tree          there is a modem: MobileGestalt's HasBaseband, and with it Settings' and SpringBoard's
- *   baseband-chipset of /product          which: "mav20", so that it speaks QMI; the identity's own, Intel's, speaks another
+ *   baseband-chipset of /product          its name, "mav20"; that CommCenter speaks QMI to it does not come from here but from the
+ *                                         phone's model, which components/cellular/inject_commcenter.c sees to
  *   AppleBaseband                         its power and reset
  *   AppleBasebandPCIControl               its link; under it AppleBasebandPCIInterface, qmux1 and qmux2, the two pipes of messages
  *   ...PCITrace, ...PCIPDPManagerBase, AppleIPAppender, ApplePPM   there, and doing nothing
@@ -172,11 +173,14 @@ HakiosBasebandClient::externalMethod(uint32_t selector, IOExternalMethodArgument
 }
 
 IOReturn
-HakiosBasebandClient::asks(__unused uint32_t selector, IOExternalMethodArguments *a)
+HakiosBasebandClient::asks(uint32_t selector, IOExternalMethodArguments *a)
 {
 	/* shortcut: a call that wants its answer later never gets one and its port is not given back; a few for each start of CommCenter */
 	IOMemoryDescriptor *md = a->structureOutputDescriptor;
 
+	if (selector > 3 && OSDynamicCast(AppleBasebandPCIControl, getProvider()) != NULL) {
+		return kIOReturnUnsupported;    /* open, close, read the modem's log, tune it: guacamole's knows these only */
+	}
 	if (md != NULL && md->prepare() == kIOReturnSuccess) {
 		static const uint8_t zeros[256] = { 0 };
 

@@ -60,7 +60,12 @@ For `drivers/board/s10_cp*`. The way and what is known: [s10-modem-plan.md](s10-
   (`s10-modem-plan.md`, "iOS' own telephony"). Not known until it has run:
   - whether it stays up, and what it draws; each start of it is a few lines `s10_cell:` in the log;
   - whether iOS says "SIM locked" or "ready" while the SIM's files are refused: it may want the ICCID first;
-  - whether `mav20` with an iPhone 11's other tables is enough: known only from hakios-alioth27's notes;
+  - `baseband-chipset` = `mav20` is **not** enough (boot-hw85: CommCenter up, no QMI pipe opened, "Searching"). The modem's maker comes from
+    the model alone: `__TelephonyRadiosDetermineRadio` (0x1a8cc1bb0) turns `HWModelStr` into a product and a radio, N104AP into Intel's, and
+    AppleBasebandManager loads the library of that maker (0x257748fb0): `libBasebandManagerICE`, which speaks ARI. Our library now
+    has that table asked for D73AP, in CommCenter only. Not run yet. Not known: what else D73's radio changes in it (bands, two
+    SIMs, eSIM), whether abm-helper and WirelessRadioManagerd, still told N104AP, mind, and what took 14 s of processor in boot-hw85;
+  - what it logs, in boot-hw86: masked by `components/cellular/log_mask.h`, 1500 lines at most for each start;
   - what it asks Apple's servers. Read in its code: a certificate of the device, with its identifiers, by way of mobileactivationd, before a
     baseband ticket and before it registers for pushes: our library answers "none" and nothing is sent. Not followed to the end: eSIM and
     carrier assets (MobileAsset), pushes through apsd;

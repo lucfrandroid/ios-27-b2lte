@@ -136,6 +136,8 @@ run s10_sd_test "$HERE/s10_sd_test.c"
 run s10_mfc_calc_test "$HERE/s10_mfc_calc_test.c"
 # ... what iOS' telephony is answered of its SIM (drivers/iokit/s10_cp_qmi.h)
 run s10_cp_qmi_test "$HERE/s10_cp_qmi_test.c"
+# ... and what passes to the log of what it says (components/cellular/log_mask.h)
+run cellular_log_mask_test "$HERE/cellular_log_mask_test.c"
 # ... its modem's (drivers/board/s10_cp_calc.h)
 run s10_cp_calc_test "$HERE/s10_cp_calc_test.c"
 # ... and its start, against a modem that is played (drivers/board/s10_cp_start.h)

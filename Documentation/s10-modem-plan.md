@@ -287,6 +287,44 @@ present. None of it is documented. To answer it, a modem of that kind would have
 - **SMS:** hook, as Jesvi does: `sms_bridge.m` in `imagent` puts texts into Messages and takes out those to send. It is written for
   iOS 16.5 and its IMS program: to be adapted to 27.2 and to group 04. Before that, a text shown by a small tool is proof enough.
 
+### iOS' own telephony: the SIM seen by iOS itself
+
+The owner's choice since boot-hw81/82: iOS finds the SIM and behaves as on an iPhone; `en1` alone is not the goal. Three ways,
+looked at in 24B119 (this phone's cache and CommCenter) and in ports that run it:
+
+| Way | What the owner sees | What is missing | Risk | Estimate (a guess) |
+| --- | --- | --- | --- | --- |
+| A driver of ours inside CommCenter | everything, in the end | its radio modules are large undocumented C++ (`libCommCenterCommandDrivers`: ARI, `...MCommandDrivers`: QMI); no simulator among them; nobody found who did it | CommCenter only | weeks at least |
+| A stand-in for its XPC service | bars, operator, "no SIM" | Scion's `telephonyd` answers some 384 methods with "no SIM", for 16.5; each screen's state would be made up by us: no Apple PIN sheet, no carrier bundle, no real `pdp_ip0` | SpringBoard waits on its answers | 1 to 2 weeks, cosmetic |
+| **Apple's CommCenter, spoken to in QMI** | what an iPhone shows: SIM, PIN sheet, operator, bars, then data and texts | a translator from QMI to Samsung's messages, one service at a time | CommCenter may start over and over: heat; not the home screen, as far as the other ports saw | first proof written; then below |
+
+The third is chosen. Two ports run it on iOS 27: guacamole (OnePlus 7 Pro) shows "No SIM" with a stable CommCenter, its kernel answering;
+hakios-alioth27 (Redmi K40, the identity we present) has, by its notes, both SIMs, the operator's name in Settings and
+registration, with a real Qualcomm modem. The ARI of the identity's own modem is less known: `baseband-chipset` = `mav20` in `/product` makes CommCenter speak QMI.
+
+**First proof, written, not run on the phone** (`s10_cell=1`, off by default): `drivers/iokit/BoardBaseband.cpp` shows CommCenter a modem,
+`s10_cp_qmi.h` answers it, and the SIM's state is the one the modem last gave: absent, wants its PIN (with the tries left), wants its PUK,
+blocked, open. Modem off: no SIM. All else is answered "not supported": IMEI, the SIM's files, the network, data, texts. The PIN typed in
+iOS' own sheet is refused without reaching the SIM: no try is used; the app SIM PIN stays the way. CommCenter's job has
+`_LimitLoadToBootarg`, which iOS 27's launchd obeys: without `s10_cell` it is not loaded, and the kernel shows nothing. (launchd looks at the name only: leave the argument out, `s10_cell=0` is not enough.)
+
+**Activation.** CommCenter has a gate, "Waiting to exit airplane mode": it waits when activation is on, the baseband is not activated *and* a ticket is
+there. Read in its code: without a ticket it goes on. So no faked activation is known to be needed, and none is made: Apple's own requests get
+"not supported". If registration later turns out to need one, this way stops there.
+
+**Next, in this order**, each from real values of the modem:
+
+1. SIM files (ICCID, IMSI: given to iOS, never logged): "SIM ready", the carrier bundle and its APN. 3 to 5 days
+2. The PIN from iOS' sheet: one try, only with three left, as today. 1 day
+3. Network: operator, registration, bars (QMI NAS). 3 to 5 days
+4. Data (QMI WDS) by `pdp_ip0`. 1 to 2 weeks
+5. Texts (QMI WMS). 1 week, if the operator sends them without IMS
+
+**`pdp_ip0` instead of `en1`: yes.** `if_functional_type()` calls an interface cellular when its type is `IFT_CELLULAR`; Scion's Galaxy S9 makes one on
+iOS 27 (name `pdp_ip`, family `IFNET_FAMILY_CELLULAR`, raw IPv4, point to point) and packets went both ways. It has no Ethernet header, no ARP
+and no DHCP, so it is a second way out of `cell.c` and not a flag on `en1`; its address comes from CommCenter (step 4). Without CommCenter
+iOS would still say "no SIM". Not written.
+
 ## The quickest road
 
 Working time of an agent and the owner's tests, if nothing blocks. These are guesses; the code of A to E exists.

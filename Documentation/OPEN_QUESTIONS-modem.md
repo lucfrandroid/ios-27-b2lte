@@ -56,6 +56,12 @@ For `drivers/board/s10_cp*`. The way and what is known: [s10-modem-plan.md](s10-
 - **A connection that the network ends** is not asked for again before the next start of the phone.
 - **A restart of the phone with the modem on** (`s10_cp=10`): not tried. `kern.hakios.cp=0` first.
 - **CommCenter.** `com.apple.CommCenter.plist` is loaded only with a `baseband` node in the device tree, `CommCenter-noncellular` only without
-  one (`_LimitLoadToDeviceTree`, `_LimitLoadFromDeviceTree`). What it then does without Apple's baseband driver has not been looked at.
+  one (`_LimitLoadToDeviceTree`, `_LimitLoadFromDeviceTree`). With `s10_cell=1` it runs with ours
+  (`s10-modem-plan.md`, "iOS' own telephony"). Not known until it has run:
+  - whether it stays up, and what it draws; each start of it is a few lines `s10_cell:` in the log;
+  - whether iOS says "SIM locked" or "ready" while the SIM's files are refused: it may want the ICCID first;
+  - whether `mav20` with an iPhone 11's other tables is enough: known only from hakios-alioth27's notes;
+  - whether it asks Apple's servers for a baseband ticket, and what it does when refused;
+  - the application's identifier in the card status is the standard's prefix, not this SIM's.
 - **After it is off**, the settings copied to 0xF5600000 stay in RAM until the phone restarts: that memory is not written again,
   since EL3 may keep it shut after a start.

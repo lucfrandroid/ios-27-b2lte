@@ -4,12 +4,12 @@ An open kernel, loader and drivers that start iOS 27.2 (24B119) on a Galaxy S10 
 Mali-G76). The kernel is Apple's open-source XNU with the [HakiOS](https://github.com/oosexgang/hakios-xnu-kernel) work
 on top, and the S10's own drivers added here.
 
-This is a research project, not a daily phone. It can crash, there is no mobile network yet, and installing it erases
+This is a research project, not a daily phone. It can crash, mobile data is not yet working, and installing it erases
 Android's data. No file of Apple's or Samsung's is in this repository: you need your own.
 
 ## What works
 
-State of 27 December 2026, image `boot-hw75`. "Works" means seen on a real S10.
+State of 28 December 2026, image `boot-hw90`. "Works" means seen on a real S10.
 
 | Part | State |
 | --- | --- |
@@ -30,7 +30,7 @@ State of 27 December 2026, image `boot-hw75`. "Works" means seen on a real S10.
 | Rotation, accelerometer | works |
 | Sleep | works on command: all seven of the kernel's processors go off and come back, the screen lights again. Not yet by itself, battery gain not measured |
 | SD card (exFAT) | shown in Files, read only by choice; not tested further |
-| Modem | starts, answers and runs its main program, then is switched off again. It has neither its settings nor the SIM yet, so no mobile data, calls or SMS |
+| Modem | starts with its settings and the SIM; iOS sees the operator, the signal and asks for the PIN. BSP activation is answered (provisioned). Mobile data not yet working (WDS QMI not handled) |
 | GPS, NFC, fingerprint | not there |
 
 Measured on the phone: a scrolling list runs at 59 frames a second, Control Center at about 48, a screen full of Liquid

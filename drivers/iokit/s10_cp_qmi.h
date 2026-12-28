@@ -512,10 +512,14 @@ qmi_service(struct qmi_talk *t, struct qmi_out *o, uint8_t service, uint8_t clie
 	case QMI_NAS << 16 | 0x4F:
 		return qmi_signal(o, p->net);
 	case QMI_BSP << 16 | 0xB001:            /* activation status query: chip info (ios-redfin abp-policy.voice.conf) */
+		if (p->sim == QMI_NO_MODEM)
+			return false;               /* modem not ready: CommCenter must keep its pipes open */
 		qmi_value(o, 0x01, (const uint8_t[8]){ 0xe1, 0x40, 0x95, 0x00, 0x78, 0x56, 0x34, 0x12 }, 8);
 		return true;
 	case QMI_BSP << 16 | 0xB00C:            /* register for activation indications: OK, the indication follows */
-		t->bsp_client = client;
+		t->bsp_client = client;             /* stored even when refused: the indication uses it later */
+		if (p->sim == QMI_NO_MODEM)
+			return false;
 		return true;
 	case QMI_BSP << 16 | 0xB00D:            /* activation ticket from CommCenter: accept it, nothing to do */
 		return true;

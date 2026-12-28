@@ -63,12 +63,23 @@ For `drivers/board/s10_cp*`. The way and what is known: [s10-modem-plan.md](s10-
   - `baseband-chipset` = `mav20` is **not** enough (boot-hw85: CommCenter up, no QMI pipe opened, "Searching"). The modem's maker comes from
     the model alone: `__TelephonyRadiosDetermineRadio` (0x1a8cc1bb0) turns `HWModelStr` into a product and a radio, N104AP into Intel's, and
     AppleBasebandManager loads the library of that maker (0x257748fb0): `libBasebandManagerICE`, which speaks ARI. Our library now
-    has that table asked for D73AP, in CommCenter only. Not run yet. Not known: what else D73's radio changes in it (bands, two
+    has that table asked for D73AP, in CommCenter only: it speaks QMI (boot-hw86). Not known: what else D73's radio changes in it (bands, two
     SIMs, eSIM), whether abm-helper and WirelessRadioManagerd, still told N104AP, mind, and what took 14 s of processor in boot-hw85;
-  - what it logs, in boot-hw86: masked by `components/cellular/log_mask.h`, 1500 lines at most for each start;
+  - what it logs: masked by `components/cellular/log_mask.h`, 1500 lines at its start without the chattiest parts, then two a second;
+  - whether a pipe told "the modem started" (QMI control `27`, for the IMEI) is taken as well as its code says: every client gets a new number
+    and asks again. Once for each start of the modem, never run;
+  - which value names a subscription in `03 45`, `09 44`, `05 4c`: not read; they stay refused;
   - what it asks Apple's servers. Read in its code: a certificate of the device, with its identifiers, by way of mobileactivationd, before a
     baseband ticket and before it registers for pushes: our library answers "none" and nothing is sent. Not followed to the end: eSIM and
     carrier assets (MobileAsset), pushes through apsd;
   - the application's identifier in the card status is the standard's prefix, not this SIM's.
+- **Who gets the IMEI once CommCenter has it** (`s10_cell=2`). It writes it to its own file on the phone (`/cc/prefs-nb/imeis`), Settings shows
+  it, and MobileGestalt gives it to those iOS allows. mobileactivationd puts it, with the UDID, in a report to Apple
+  (`tbsc.apple.com/ingest/register`, "in-field collection") that it sends **by itself**, as a background activity of iOS'
+  own; nothing of ours starts, changes or stops it. Not known: when, and whether its conditions are met here. By their strings, akd,
+  findmydeviced, ind, itunesstored and identityservicesd name it in requests too; not followed: whether any goes without an account or a SIM.
+  Also not followed: CommCenter's push registration, plans and entitlements, which hold the IMEI.
+- **A second IMEI.** The S10 with two SIM slots has one; the library has a mark for it (value 7) but how it is asked for is not known. Not given.
+- **The IMEI with the modem off** is not known: it is in EFS only, in the modem's own encoding. Not decoded.
 - **After it is off**, the settings copied to 0xF5600000 stay in RAM until the phone restarts: that memory is not written again,
   since EL3 may keep it shut after a start.

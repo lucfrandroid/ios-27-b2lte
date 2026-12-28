@@ -303,14 +303,36 @@ hakios-alioth27 (Redmi K40, the identity we present) has, by its notes, both SIM
 registration, with a real Qualcomm modem. The identity's own modem is Intel's (ARI, less known): CommCenter picks the maker from the phone's
 model, not from `baseband-chipset`, so our library shows it, and it alone, an iPhone 14 Pro's (`components/cellular/inject_commcenter.c`).
 
-**First proof, written, not run on the phone** (`s10_cell=1`, off by default): `drivers/iokit/BoardBaseband.cpp` shows CommCenter a modem,
+**First proof** (`s10_cell=1`, off by default; run in boot-hw86, "No Service"): `drivers/iokit/BoardBaseband.cpp` shows CommCenter a modem,
 `s10_cp_qmi.h` answers it, and the SIM's state is the one the modem last gave: absent, wants its PIN (with the tries left), wants its PUK,
-blocked, open. Modem off: no SIM. All else is answered "not supported": IMEI, the SIM's files, the network, data, texts. The PIN typed in
+blocked, open. Modem off: no SIM. All else is answered "not supported": the SIM's files, the network, data, texts. The PIN typed in
 iOS' own sheet is refused without reaching the SIM: no try is used; the app SIM PIN stays the way. CommCenter's job has
 `_LimitLoadToBootarg`, which iOS 27's launchd obeys: without `s10_cell` it is not loaded, and the kernel shows nothing. (launchd looks at the name only: leave the argument out, `s10_cell=0` is not enough.)
 
 In the images: `CELL_JOBS=s10_cell` and `INJECT_MORE="/hakios/lib/libhakios-commcenter.dylib CommCenter"` in the environment of
 `darwin/userland/root26-darwin.sh` (after `inj26.sh`), then the system image with those jobs (`mkimage26.py`): launchd takes its jobs from there.
+
+**What boot-hw86 taught.** With a SIM open, iOS showed nothing new: D73AP asks to hear of the SIM's changes by bit 4 (extended status, QMI UIM
+`2e`), our answer knew bit 1 only, so no change was ever told. Corrected. "Online to Shutdown" is CommCenter's own first state, said before its
+first question to us. `02 54` is not the serial numbers but "this client is for subscription 1"; refused, CommCenter never asked `02 25`, the numbers.
+
+**The IMEI** (`s10_cell=2` only; the owner agreed). The modem is asked for it once it is on (`s10_cp_imei.h`: IPC `0a 03`, a question), it is
+checked, kept in memory, wiped with the modem's end, and never logged. If CommCenter asked too early it was told "not ready"; when the number
+is known, that pipe is told that the modem started (QMI control `27`), and CommCenter begins afresh and asks again. One IMEI is given: the
+first. Who else gets it, and who sends it: `OPEN_QUESTIONS-modem.md`.
+
+**Still "not supported", by what each holds back** (message numbers from `libCommCenterMCommandDrivers`):
+
+| For | Questions |
+| --- | --- |
+| No SIM, SIM locked | none left known: `0b 2e`, `0b 2f`, `02 54`, `02 25` are answered |
+| SIM ready | `0b 20`, `0b 21`, `0b 24`: the SIM's files; the PIN from iOS' sheet: `0b 26` |
+| Operator's name | `03 45` (whose subscription), `03 44`, `03 4e` |
+| Registration | `03 45`, `03 33`, `03 34`, `03 4e`; `03 24` and `03 4d` are answered "not registered" |
+| Bars | `03 45`, `03 4f` |
+| Data | `01 af`, `01 a2`, `01 20`, `2a 24`, `2a 25`, `2a 27`, `2a 38` |
+| Texts | `05 4c`, then the rest of WMS |
+| Not to be answered | `e2 b001`, `e2 b00c`: Apple's activation of the modem |
 
 **Activation.** CommCenter has a gate, "Waiting to exit airplane mode": it waits when activation is on, the baseband is not activated *and* a ticket is
 there. Read in its code: without a ticket it goes on. So no faked activation is known to be needed, and none is made: Apple's own requests get

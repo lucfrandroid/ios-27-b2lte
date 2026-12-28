@@ -6,7 +6,8 @@
  * 1. Once the SIM has said whose it is, the APN for internet is taken from iOS' own carrier settings, as an iPhone does, and given to the
  *    kernel (kern.hakios.cp_apn), which asks for a connection with it only in a start that the owner made. An APN given by hand stays.
  *    No guess: if the settings leave more than one, or need what the SIM did not say, it says so and gives none.
- * 2. A text that came (only after kern.hakios.cp_sms=1) is written to TEXTS, and only when it is on the flash is the kernel told so.
+ * 2. en1, the kernel's way to the modem, is made when the network has given an address, and configd makes no service for it: DHCP is asked for.
+ * 3. A text that came (only after kern.hakios.cp_sms=1) is written to TEXTS, and only when it is on the flash is the kernel told so.
  *
  * What it prints may be recorded: never an operator, an APN, a number or a text.
  */
@@ -14,10 +15,13 @@
 #import <Foundation/Foundation.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <net/if.h>
+#include <spawn.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include "../../drivers/board/s10_cp_give.h"
 
@@ -262,10 +266,25 @@ give_apn(const struct hakios_cp_card *card)
 	}
 }
 
+/* en1 stays once made, and so does configd's service for it: once is enough */
+static BOOL
+configure(void)
+{
+	char *arguments[] = { "/hakios/bin/net_test", "dhcp", "en1", NULL };
+	int error, status = -1;
+	pid_t child;
+
+	if ((error = posix_spawn(&child, arguments[0], NULL, NULL, arguments, NULL)) != 0) {
+		printf("cellular: net_test does not start: %s\n", strerror(error));
+		return NO;
+	}
+	return waitpid(child, &status, 0) == child && status == 0;
+}
+
 int
 main(void)
 {
-	BOOL given = NO, failed = NO;
+	BOOL given = NO, failed = NO, configured = NO;
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	for (;; sleep(2)) {
@@ -285,6 +304,9 @@ main(void)
 					printf("cellular: nothing to do: %s\n", strerror(errno));       /* no modem, or not s10_cp=9 */
 					return 0;
 				}
+			}
+			if (!configured && if_nametoindex("en1") != 0) {
+				configured = configure();
 			}
 			n = sizeof(text);
 			if (sysctlbyname("kern.hakios.cp_text", &text, &n, NULL, 0) == 0 && n == sizeof(text) && text.version == CP_GIVE_VERSION) {

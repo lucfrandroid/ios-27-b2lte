@@ -24,8 +24,17 @@ For `drivers/board/s10_cp*`. The way and what is known: [s10-modem-plan.md](s10-
 - **JSON.** This phone's library can send some commands as JSON, if the modem lists them (`IpcTxCfgGetSupportJsonCmdList`). Whether this
   one does: not known. The three questions of `s10_cp=7` are in the older form.
 - **SIM status.** The S20 refused the question `05 01`, and told the state by itself. This phone's library has the same question.
-- **The codes**, from the library. SIM state: `00` or `82` ready, `80` no card, `03 01` wants its PIN, `03 02` its PUK, `03 05` blocked.
-  Registration: 2 at home, 3 searching, 4 or 9 refused, 6 abroad, 1 or 8 not registered. Others are shown as numbers.
+- **The codes**, from the library. SIM state: `00` or `82` ready; `83` ready too, told once, when the library starts its texts and phone book; `80` no card, `03 01` wants its PIN, `03 02` its PUK, `03 05` blocked.
+  Registration: 2 at home, 3 searching, 4 or 9 refused, 6 abroad, 1 or 8 not registered and not searching, 7 (and 10) limited service: a
+  cell is heard, the phone is not registered on it. Kind of network: `21` is 4G. Domain: `01` calls and data together, `02` calls, `03` data.
+- **Why it stayed at state 7** on boot-hw79, for four minutes, the SIM open and the signal good. Nothing said a refusal in the form that the library reads as
+  one. The likely reason is that nobody gave it an APN for the attach nor asked for the attach, which the library does at once, without
+  waiting for a registration; `s10_cp=9` now does. Not proven. Else: the cell is of another operator, or a setting below.
+- **Settings that Android may send and we do not.** The networks allowed (`08 0a`) and the automatic choice (`08 02`) come from Android's own settings, which are not
+  in the library: it reads the first and sets it only if it differs. "Data allowed" is skipped by the library on a phone with one SIM. `0d 1d`,
+  data on or off, goes only to AT&T and Japan. `s10_cp=9` reads `08 0a`, `08 02` and `08 08` once and logs one byte of each; nothing is set. In `08 0a`: 1 is 2G, 2 is 3G, 8 is 4G, added up.
+- **The SIM's own program** (`0e 03`, type 1): a command of the card's that wants an answer, its "terminal response". Android's own program gives it; the library only
+  does for a list of events (command `05`). Not answered here; the log now names the command by its number. Whether anything waits for it: not known.
 - **The tries left**: settled on boot-hw78. `05 08`, asked with 1 and 3, is answered `00 03 01 03`: the PIN, 3 tries.
 - **The SIM's groups and code length** are read from its files (`05 05`, as the library does): never run. If the modem refuses, and iOS' settings
   have several carriers for the operator's code, no APN is chosen, and the log says so.

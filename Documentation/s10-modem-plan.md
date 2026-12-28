@@ -234,6 +234,15 @@ On boot-hw78, 8 ran for its five minutes with the owner's SIM: `SIM state 03 01`
 - Files command 11 (hexadecimal) is "open a file by its name"; 22 bytes, since the name is short. Answered "not there", as the three before
   it, and the modem went on. Its name is not logged. Only if something were found missing would the names be worth a look.
 
+On boot-hw79, 8 took the owner's PIN: one try, accepted (`80 01` = `05 01 03 00 80`), the SIM open 0.3 s later. Then `21 03 07` until the end: 4G,
+limited service, not registered; the signal between -79 and -85 dBm. What 9 lacked, by the library: the attach's APN `0d 14` and the attach `0d 03`
+go out before any registration, not after it as 9 did, which would have waited for ever. Now 9 sends these two first, once the network
+heard is of the SIM's own country, and the connection, `0d 01` and `0d 04`, once at home. New messages: `08 07` the bands,
+`0e 03` a command of the SIM's own program, `04 07`, `04 0c`, `06 05` texts and phone book ready.
+
+The run ended by the watchdog, not by a fault: it counted waits of 1 ms, which last longer, so its 300 s outlasted the watchdog's 335.
+It now goes by the clock; the times in the logs before this are too short by the same share, about a quarter.
+
 ## What others have: custom ROMs, open projects
 
 **Custom ROMs** (LineageOS, TWRP) have the kernel's side in source, which is what step 2b follows. The rest, the boot words and all
@@ -319,7 +328,7 @@ Each step's own test takes about a minute once the image is on. The hours are an
 | --- | --- | --- | --- | --- |
 | 1a. `s10_cp=7`, a SIM in | `kern.hakios.cp=7`, the log | `SIM lock, tries left last … 01 03 01 03`: 3 tries | registers, if there is no PIN | written |
 | 1b. `s10_cp=8`, the PIN | `kern.hakios.cp=8`, the app SIM PIN: type, unlock | `PIN: sent, once`, then `SIM state` other than `03 01`, then `registration … 02` | registers | written |
-| 2a. `s10_cp=9`, an address | `kern.hakios.cp=9`, the PIN; the APN comes by itself | `the network gave an IPv4 address` | **attach, one connection** | written |
+| 2a. `s10_cp=9`, an address | `kern.hakios.cp=9`, the PIN; the APN comes by itself | `the attach asked for`, `registration … 21 03 02`, `the network gave an IPv4 address` | **attach, one connection** | written |
 | 2b. Packets to iOS | the same run, Wi-Fi off, a page | the page; `net: en1 … link … up`, `DHCP … an offer` | **what iOS sends**, for 5 minutes at most | written |
 | 2c. The modem stays on | `s10_cp=10` in place of 9, `kern.hakios.cp=0` to end it | still a page after 10 minutes | same | written, **without the phone's sleep**: refused with `syssleep=1` or `3` |
 | 3a. A text received | `kern.hakios.cp_sms=1` in a run of 9 or 10, then send one to the phone | `text: … kept; the network is told`, a file in `/private/var/root/texts` | an acknowledgement | written, without a view; if the operator delivers it this way |
@@ -333,7 +342,8 @@ once for each start of the phone, and only if the SIM asks for its PIN and has s
 wrong PIN leaves 2, and then nothing here tries again: the owner's way back to 3 is a good PIN in another phone.
 There is no code for PUK, a change of PIN or network locks. `kern.hakios.cp_sim` tells the app the state and the tries.
 
-**Data** (`drivers/board/s10_cp_data.h`). Asked once, when registered at home for data (state 2), never abroad (6): roaming can cost money.
+**Data** (`drivers/board/s10_cp_data.h`). The attach once, on a network of the SIM's own country; the connection once, when registered at
+home for data (state 2), never abroad (6): roaming can cost money.
 IPv4 only; an operator that gives IPv6 only answers without one, and that is seen in 2a. Packets (`drivers/board/s10_cp_net.h`)
 go up as they are on channel 10's ring, and come down through the packet engine, version 1, as this phone's own kernel reads it.
 `drivers/board/cell.c` now takes a way out other than the Qualcomm one, and does not log the addresses on this phone. The first run with

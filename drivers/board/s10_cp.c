@@ -964,4 +964,23 @@ hakios_s10_cp_init(void)
 	cp_level = on;
 	cp_data.attach_only = PE_parse_boot_argn("s10_cell", &cell, sizeof(cell)) && cell != 0;
 	hakios_say("s10_cp: s10_cp=%u: sysctl kern.hakios.cp=1 looks at the modem%s\n", on, on >= 3 ? ", 2 loads it, 3 STARTS it (4 and 6 to 10 too, if s10_cp is as high), 5 reads its settings" : on >= 2 ? ", 2 loads it, not started" : "");
+
+	/* auto-start: the modem must be on before CommCenter, so the pipes are open when it asks */
+	if (on >= 6) {
+		thread_t thread;
+		uint32_t sleep = 0;
+		if (on == 10 && PE_parse_boot_argn("syssleep", &sleep, sizeof(sleep)) && (sleep == 1 || sleep == 3)) {
+			hakios_say("s10_cp: auto-start refused: syssleep=%u\n", sleep);
+			return;
+		}
+		(void)__sync_lock_test_and_set(&cp_busy, true);
+		if (kernel_thread_start(s10_cp_thread, (void *)(uintptr_t)on, &thread) == KERN_SUCCESS) {
+			thread_set_thread_name(thread, "s10-cp");
+			thread_deallocate(thread);
+			hakios_say("s10_cp: auto-start at level %u\n", on);
+		} else {
+			__sync_lock_release(&cp_busy);
+			hakios_say("s10_cp: auto-start failed\n");
+		}
+	}
 }

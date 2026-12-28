@@ -308,6 +308,9 @@ blocked, open. Modem off: no SIM. All else is answered "not supported": IMEI, th
 iOS' own sheet is refused without reaching the SIM: no try is used; the app SIM PIN stays the way. CommCenter's job has
 `_LimitLoadToBootarg`, which iOS 27's launchd obeys: without `s10_cell` it is not loaded, and the kernel shows nothing. (launchd looks at the name only: leave the argument out, `s10_cell=0` is not enough.)
 
+In the images: `CELL_JOBS=s10_cell` and `INJECT_MORE="/hakios/lib/libhakios-commcenter.dylib CommCenter"` in the environment of
+`darwin/userland/root26-darwin.sh` (after `inj26.sh`), then the system image with those jobs (`mkimage26.py`): launchd takes its jobs from there.
+
 **Activation.** CommCenter has a gate, "Waiting to exit airplane mode": it waits when activation is on, the baseband is not activated *and* a ticket is
 there. Read in its code: without a ticket it goes on. So no faked activation is known to be needed, and none is made: Apple's own requests get
 "not supported". If registration later turns out to need one, this way stops there.

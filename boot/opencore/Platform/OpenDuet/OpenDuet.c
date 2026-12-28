@@ -132,8 +132,50 @@ static int starts(const char *s, const char *prefix)
 static volatile uint32_t *uart;
 static void screen_putc(char c);
 
+#ifdef DUET_RAMLOG
+/*
+ * Bring-up without a UART or a USB console: what OpenDuet says is also written into RAM that outlives a reset, read
+ * back after it. On a Galaxy S10, DUET_RAMLOG=0xFD910000: debug-snapshot's log_kernel, which the next Linux (TWRP's)
+ * shows as /proc/last_kmsg. Written eight times, every 256 KiB of it: S-Boot's log and that Linux's own lines go around
+ * it at the next start, each over a part.
+ */
+static uint32_t ramlog_at;
+
+static void ramlog_putc(char c)
+{
+	if (ramlog_at < 0x3f000) {
+		for (uint64_t copy = 0; copy < 8; copy++) {
+			*(volatile char *)(uintptr_t)(DUET_RAMLOG + 0x800 + copy * 0x40000 + ramlog_at) = c;
+		}
+		ramlog_at++;
+	}
+}
+#endif
+
+/* Samsung's restart into recovery (Exynos 9820's PMU, sec_reboot.c, exynos-reboot.c), for a bring-up run that is to
+ * come back by itself to where its log is read */
+#ifdef DUET_RECOVERY_PMU
+static void recovery_now(void)
+{
+	volatile uint32_t *pmu = (volatile uint32_t *)(uintptr_t)DUET_RECOVERY_PMU;
+
+	__asm__ volatile ("dsb sy" ::: "memory");
+	pmu[0x80c / 4] = 0x12345674;    /* INFORM3: SEC_RESET_REASON_RECOVERY */
+	pmu[0x810 / 4] = 0xff;          /* SYSIP_DAT0: REBOOT_MODE_RECOVERY */
+	pmu[0x404 / 4] = 0;             /* RST_STAT */
+	__asm__ volatile ("dsb sy" ::: "memory");
+	pmu[0x3a00 / 4] = 1u << 1;      /* SWRESET */
+	for (;;) {
+		__asm__ volatile ("wfe");
+	}
+}
+#endif
+
 static void putc_(char c)
 {
+#ifdef DUET_RAMLOG
+	ramlog_putc(c);
+#endif
 	screen_putc(c);
 	if (uart == NULL) {
 		return;
@@ -394,6 +436,9 @@ static void fail(const char *why, uint64_t value)
 	}
 	show_text(why);
 	show_value("  VALUE", value);
+#ifdef DUET_RECOVERY_PMU
+	recovery_now();
+#endif
 	for (;;) {
 		__asm__ volatile ("wfe");
 	}
@@ -401,6 +446,10 @@ static void fail(const char *why, uint64_t value)
 
 void duet_fault(uint64_t vector, uint64_t esr, uint64_t elr, uint64_t far)
 {
+#ifdef DUET_RAMLOG
+	/* (the screen may be what faulted: the report goes to the RAM log alone, and the phone restarts) */
+	screen_ready = 0;
+#endif
 	say("fault, vector", vector);
 	say("  ESR", esr);
 	say("  ELR", elr);
@@ -635,6 +684,11 @@ static int in_fb(uint64_t base, uint64_t end)
 	uint64_t lo = c->fb_base & ~(PAGE - 1);
 	uint64_t hi = c->fb_base + (uint64_t)c->fb_stride * c->fb_height * (c->fb_bpp / 8);
 
+#ifdef DUET_RAMLOG
+	if (base < DUET_RAMLOG + 0x200000 && end > DUET_RAMLOG) {
+		return 1;
+	}
+#endif
 	return c->fb_base && base < hi && end > lo;
 }
 
@@ -1202,9 +1256,20 @@ static efi_status bs_install_configuration_table(const efi_guid *guid, void *tab
 
 /* as the spec has it: a key from a memory map older than the last change is refused, and the caller reads the map
  * again (HakiOS's loader never calls it; another UEFI program, Linux's stub, GRUB, does) */
+#ifdef DUET_RECOVERY_PMU
+static void recovery_now(void);
+#endif
+static void say(const char *what, uint64_t value);
+
 static efi_status bs_exit_boot_services(efi_handle image, uint64_t key)
 {
 	(void)image;
+#if defined(DUET_RECOVERY_PMU) && defined(DUET_STOP_AT_EXIT_BOOT_SERVICES)
+	if (key == map_key) {
+		say("bring-up: the loader leaves the boot services (the kernel is next), back to recovery; map key", key);
+		recovery_now();
+	}
+#endif
 	return key == map_key ? EFI_SUCCESS : EFI_INVALID_PARAMETER;
 }
 
@@ -2474,6 +2539,78 @@ static void usb_stop(uint64_t base)
 }
 
 /* --- the start ------------------------------------------------------------------------------------------------- */
+#if defined(DUET_RAMLOG) && defined(DUET_RECOVERY_PMU) && defined(DUET_POSTMORTEM_LOG)
+/*
+ * Bring-up post-mortem: a kernel that hung leaves its log (its loader_log[], DUET_POSTMORTEM_LOG: its physical
+ * address, as the loader put the kernel) in RAM, and a forced restart keeps RAM. When the RAM log still has the
+ * mark OpenDuet leaves as it starts the loader, the phone is restarted after one: that kernel's log is copied into the
+ * RAM log, twice, and the phone goes to recovery, where /proc/last_kmsg shows it. Run with the MMU off: plain RAM,
+ * whatever the caches held (what the kernel had in them at the restart is lost).
+ */
+#define PM_HEAD         (256 * 1024)            /* loader_return.c: LOADER_LOG_HEAD, then a ring of LOADER_LOG_RING */
+#define PM_RING         (1024 * 1024)
+#define PM_COPY         0xff000ULL              /* each copy's room in the RAM log */
+
+static int pm_find(const volatile char *at, uint64_t size, const char *what)
+{
+	uint64_t n = cstrlen(what);
+
+	for (uint64_t i = 0; i + n <= size; i++) {
+		uint64_t j = 0;
+		while (j < n && at[i + j] == what[j]) {
+			j++;
+		}
+		if (j == n) {
+			return 1;
+		}
+	}
+	return 0;
+}
+
+static void postmortem(void)
+{
+	volatile char *log = (volatile char *)(uintptr_t)DUET_RAMLOG;
+	const volatile char *k = (const volatile char *)(uintptr_t)DUET_POSTMORTEM_LOG;
+	static const char mark[] = "HAKIOS-RUN-MARK";   /* (say()s it as the loader starts: nothing else writes it) */
+	static const char title[] = "\n==== HakiOS kernel log of the run before (bring-up post-mortem) ====\n";
+	uint64_t at = 0;
+
+	if (!pm_find(log, 0x200000, mark)) {
+		return;
+	}
+#define PM_PUT(ch) do { if (at < PM_COPY) { log[0x800 + at] = (ch); log[0x100800 + at] = (ch); at++; } } while (0)
+	for (const char *t = title; *t; t++) {
+		PM_PUT(*t);
+	}
+	for (uint64_t i = 0; i < PM_HEAD && k[i] != 0; i++) {
+		PM_PUT(k[i]);
+	}
+	if (k[PM_HEAD] != 0) {
+		/* the ring: its oldest character is at ring_at (when it went round); the last of it fills what room is left */
+		uint32_t ring_at = *(const volatile uint32_t *)(uintptr_t)DUET_POSTMORTEM_RING_AT;
+		uint64_t room = PM_COPY - at, take = room < PM_RING ? room : PM_RING;
+		for (uint64_t i = PM_RING - take; i < PM_RING; i++) {
+			char ch = k[PM_HEAD + (ring_at + i) % PM_RING];
+			PM_PUT(ch ? ch : ' ');
+		}
+	}
+	PM_PUT('\n');
+	PM_PUT(0);
+#undef PM_PUT
+	/* (no second post-mortem from the same run: the marks are rubbed out, the copied log's own as well) */
+	for (uint64_t i = 0; i + sizeof(mark) - 1 <= 0x200000; i++) {
+		uint64_t j = 0;
+		while (j < sizeof(mark) - 1 && log[i + j] == mark[j]) {
+			j++;
+		}
+		if (j == sizeof(mark) - 1) {
+			log[i] = 'h';
+		}
+	}
+	recovery_now();
+}
+#endif
+
 void duet_main(const uint8_t *dtb, uint8_t *base)
 {
 	struct duet_config *c = &duet_config;
@@ -2481,6 +2618,9 @@ void duet_main(const uint8_t *dtb, uint8_t *base)
 	const uint8_t *payload = NULL;
 	uint64_t payload_size = 0;
 
+#if defined(DUET_RAMLOG) && defined(DUET_RECOVERY_PMU) && defined(DUET_POSTMORTEM_LOG)
+	postmortem();
+#endif
 	started_count = READ_SYSREG(CNTVCT_EL0);
 	screen_ready = c->fb_base != 0;          /* (the MMU off: the framebuffer is plain memory to write) */
 	stripe(0, 0xffffff);
@@ -2547,6 +2687,10 @@ void duet_main(const uint8_t *dtb, uint8_t *base)
 	if (c->fb_base) {
 		subtract(c->fb_base, c->fb_base + (uint64_t)c->fb_stride * c->fb_height * (c->fb_bpp / 8));
 	}
+#ifdef DUET_RAMLOG
+	/* (not the system's RAM either: S-Boot's tree does not reserve it, and mapped as RAM its lines stay in the cache) */
+	subtract(DUET_RAMLOG, DUET_RAMLOG + 0x200000);
+#endif
 	if ((c->flags & DUET_IN_RAMDISK) && !is_usable(initrd_base, initrd_base + payload_size)) {
 		fail("the RAM disk is in memory the tree reserves", initrd_base);
 	}
@@ -2592,6 +2736,10 @@ void duet_main(const uint8_t *dtb, uint8_t *base)
 		fail("no loader.efi in the payload", 0);
 	}
 	uint64_t entry = load_pe(loader, loader_size);
+#if defined(DUET_RECOVERY_PMU) && defined(DUET_STOP_BEFORE_LOADER)
+	say("bring-up: stopped before the loader, back to recovery; loader entry", entry);
+	recovery_now();
+#endif
 	loaded_image.parent_handle = NULL;
 	/* the payload's command line as the program's LoadOptions, UTF-16, as a UEFI shell gives a program its
 	 * arguments (Linux's stub reads them; HakiOS's loader reads the payload's own) */
@@ -2611,6 +2759,9 @@ void duet_main(const uint8_t *dtb, uint8_t *base)
 	}
 	say("loader.efi at", (uint64_t)(uintptr_t)loaded_image.image_base);
 	stripe(3, 0xf0d020);
+#if defined(DUET_RAMLOG) && defined(DUET_RECOVERY_PMU) && defined(DUET_POSTMORTEM_LOG)
+	say("bring-up: HAKIOS-RUN-MARK, the loader starts at", entry);
+#endif
 	efi_status status = duet_call_image(&image_handle, &st, entry);
 	fail("the loader returned", status);
 }

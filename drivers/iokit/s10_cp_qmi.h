@@ -44,7 +44,7 @@
 #define QMI_DENIED              0x52u           /* iOS shows that the PIN was not taken, and does not ask again by itself */
 #define QMI_NO_MODEM            0xFFFFFFFFu     /* in place of the SIM's word: the modem is off, or said nothing of a SIM */
 
-enum { QMI_CTL = 0x00, QMI_DMS = 0x02, QMI_NAS = 0x03, QMI_UIM = 0x0B };
+enum { QMI_CTL = 0x00, QMI_DMS = 0x02, QMI_NAS = 0x03, QMI_UIM = 0x0B, QMI_BSP = 0xE2 };
 
 /* one of CommCenter's connections */
 struct qmi_talk {
@@ -57,6 +57,8 @@ struct qmi_talk {
 	uint32_t first_sim[8];          /* a bit for each client of the network's service that is for the first SIM */
 	uint8_t net_client, signal_client;      /* who wants to hear of the registration, of the signal */
 	struct hakios_cp_service net_told, signal_told;         /* what they were told last */
+	uint8_t bsp_client;             /* who registered for activation indications; 0 nobody */
+	bool bsp_sent;                  /* the 0xb00c indication was sent */
 };
 
 /* what an answer is made from */
@@ -274,6 +276,33 @@ qmi_sim_changed(const struct qmi_talk *t, uint8_t b[QMI_ROOM], uint32_t sim)
 	return qmi_close(&o, QMI_UIM, t->sim_client, 4, 0, 0x32);
 }
 
+/*
+ * The activation indication (0xe2 0xb00c): "provisioned". Sent once after the BSP client registers and the SIM is ready.
+ * TLVs from ios-redfin's abp-policy.voice.conf (the same QMI BSP service, same CommCenter QMIMav13ActivationCommandDriver):
+ *   0x01 ActivationProvisioningStatus = 0 (provisioned)
+ *   0x4F ActivationServiceProvisioned = 2
+ *   0x50 ActivationCardProvisioned    = 2
+ *   0x56 ActivationType               = 1
+ *   0x57 ActivationMode               = 1
+ * ICCID and IMSI are not included (the S10 does not read the SIM's EF files); CommCenter already has them from UIM.
+ */
+static uint32_t
+qmi_activation(struct qmi_talk *t, uint8_t b[QMI_ROOM])
+{
+	struct qmi_out o = { b, 13 };
+
+	if (t->bsp_client == 0 || t->bsp_sent) {
+		return 0;
+	}
+	t->bsp_sent = true;
+	qmi_value(&o, 0x01, (const uint8_t[1]){ 0 }, 1);
+	qmi_value(&o, 0x4F, (const uint8_t[1]){ 2 }, 1);
+	qmi_value(&o, 0x50, (const uint8_t[1]){ 2 }, 1);
+	qmi_value(&o, 0x56, (const uint8_t[1]){ 1 }, 1);
+	qmi_value(&o, 0x57, (const uint8_t[1]){ 1 }, 1);
+	return qmi_close(&o, QMI_BSP, t->bsp_client, 4, 0, 0xB00C);
+}
+
 /* what became of the PIN, RESULT, once it is known: the answer to its question. The frame's length; 0: nobody waits for it */
 static uint32_t
 qmi_pin_told(struct qmi_talk *t, uint8_t b[QMI_ROOM], uint32_t sim, uint32_t result)
@@ -352,7 +381,7 @@ static bool
 qmi_control(struct qmi_talk *t, struct qmi_out *o, uint16_t what, const uint8_t *v, uint32_t n)
 {
 	static const uint8_t services[] = { 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x09, 0x0A, 0x0B, 0x0C, 0x10, 0x1A, 0x22, 0x24,
-		                            0x2A, 0x2B, 0x30 };
+		                            0x2A, 0x2B, 0x30, 0xE2 };
 	uint8_t list[1 + 5 * sizeof(services)];
 	const uint8_t *asked;
 
@@ -482,6 +511,18 @@ qmi_service(struct qmi_talk *t, struct qmi_out *o, uint8_t service, uint8_t clie
 		return true;
 	case QMI_NAS << 16 | 0x4F:
 		return qmi_signal(o, p->net);
+	case QMI_BSP << 16 | 0xB001:            /* activation status query: chip info (ios-redfin abp-policy.voice.conf) */
+		qmi_value(o, 0x01, (const uint8_t[8]){ 0xe1, 0x40, 0x95, 0x00, 0x78, 0x56, 0x34, 0x12 }, 8);
+		return true;
+	case QMI_BSP << 16 | 0xB00C:            /* register for activation indications: OK, the indication follows */
+		t->bsp_client = client;
+		return true;
+	case QMI_BSP << 16 | 0xB00D:            /* activation ticket from CommCenter: accept it, nothing to do */
+		return true;
+	case QMI_BSP << 16 | 0xA000:            /* carrier bundle segment request */
+		return true;
+	case QMI_BSP << 16 | 0xE00D:            /* MFSE: ok */
+		return true;
 	default:
 		return false;
 	}

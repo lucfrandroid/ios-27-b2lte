@@ -749,9 +749,20 @@ AppleBasebandPCIUserClient::look(uint32_t sim, uint32_t pin, const struct hakios
 		n = qmi_signal_changed(&talk, b, net);
 		queue(b, n);
 		told |= n != 0 ? 4 : 0;
+		{
+			uint8_t lk = (uint8_t)(sim >> 8);
+			if (sim != QMI_NO_MODEM && (lk == 0 || lk == 0x82 || lk == 0x83)) {
+				n = qmi_activation(&talk, b);
+				queue(b, n);
+				told |= n != 0 ? 8 : 0;
+			}
+		}
 	}
 	IOLockUnlock(own);
 	(void)memset_s(b, sizeof(b), 0, sizeof(b));
+	if ((told & 8) != 0) {
+		IOLog("s10_cell: iOS is told the SIM is provisioned (BSP 0xb00c)\n");
+	}
 	if ((told & 1) != 0) {
 		IOLog("s10_cell: iOS is told what became of the PIN: %s\n", pin == CP_PIN_RIGHT ? "right" : pin == CP_PIN_WRONG ? "wrong" : "not known, or not sent");
 	}

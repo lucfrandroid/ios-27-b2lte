@@ -11,6 +11,7 @@ loader looks for its payload) is written into the image's config block at 0x40 w
 from __future__ import annotations
 
 import gzip
+import os
 import struct
 import subprocess
 import tempfile
@@ -61,7 +62,7 @@ def build(out: Path) -> Path:
         objects = []
         for source in ('OpenDuet.S', 'OpenDuet.c'):
             obj = work / (source + '.o')
-            done = subprocess.run([clang, *FLAGS, '-c', str(SOURCE / source), '-o', str(obj)], capture_output=True,
+            done = subprocess.run([clang, *FLAGS, *os.environ.get('OPENDUET_CFLAGS', '').split(), '-c', str(SOURCE / source), '-o', str(obj)], capture_output=True,
                                   text=True)
             if done.returncode:
                 raise DuetError(f'{source} did not compile:\n{done.stderr[-1500:]}')

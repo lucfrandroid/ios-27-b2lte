@@ -245,6 +245,7 @@ bool            MiniIOSurfaceDrawn(MiniIOSurface * surface, uint64_t millisecond
 /* The panel's stretch by the GPU, and the caches of a surface the Mali drew (BoardMali.cpp) */
 enum { kScaleDone, kScaleCannot, kScaleLate, kScaleFailed };
 void            HakiosMaliScaleOn(void);
+void            HakiosMaliScaleSize(uint32_t width);    /* of the display, before anything is drawn */
 int             HakiosMaliScale(MiniIOSurface * surface, uint64_t dst, uint32_t width, uint32_t height, uint32_t rowBytes,
     uint64_t milliseconds, uint64_t * gpuNs, uint64_t * waited);
 void            HakiosMaliCpuReads(MiniIOSurface * surface);

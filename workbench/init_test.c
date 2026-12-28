@@ -124,6 +124,7 @@ static int t_failures, t_checks;
 static char root[512];                  /* the test's directory: /private and /jb are in it */
 static const char *boot_line = "";
 static const char *kernel_version;      /* kern.version, when a scenario gives one */
+static unsigned screen_width;           /* kern.hakios.screen, when a scenario gives one */
 static long long rtc_answer = -1;       /* hw.rtc_seconds, when a scenario gives one (the PMIC clock's count) */
 
 /* PATH as the host is to see it */
@@ -303,8 +304,21 @@ t_symlink(const char *target, const char *path)
 int
 sysctlbyname(const char *name, void *oldp, size_t *oldlenp, const void *newp, size_t newlen)
 {
-	(void)newp;
-	(void)newlen;
+	if (strcmp(name, "kern.hakios.screen") == 0 && screen_width != 0) {
+		if (newp != NULL) {
+			unsigned width = newlen == sizeof(width) ? *(const unsigned *)newp : 0;
+
+			if (width != 828 && width != 1242) {
+				init_errno = 22;
+				return -1;
+			}
+			screen_width = width;
+		}
+		if (oldp != NULL) {
+			memcpy(oldp, &screen_width, sizeof(screen_width));
+		}
+		return 0;
+	}
 	if (strcmp(name, "kern.bootargs") == 0 && oldp != NULL && oldlenp != NULL) {
 		size_t n = strlen(boot_line);
 
@@ -704,6 +718,38 @@ scenario_widgets(void)
 	drop_stale_var();
 	CHECK(host_statx(in_root(WIDGETS_TRIED), 0, &x) != 0, "no state to keep, no mark");
 	boot_line = "";
+}
+
+/* The owner's size for the display: given to the kernel, and the widgets of another size gone. */
+static void
+scenario_screen(void)
+{
+	static const struct { const char *kept; unsigned width; int widgets; const char *what; } boots[] = {
+		{ NULL, 1242, 1, "never chosen" },
+		{ "828\n", 828, 0, "the smaller one chosen" },
+		{ "828\n", 828, 1, "the same at the next boot" },
+		{ "99999999999\n", 1242, 0, "a number that is no size: the image's own" },
+		{ "", 1242, 1, "an empty file" },
+	};
+	struct host_statx x;
+
+	mkdir(in_root("/private/var/db"), 0755);
+	for (unsigned i = 0; i < sizeof(boots) / sizeof(boots[0]); i++) {
+		mkdir(in_root(WIDGETS), 0755);
+		if (boots[i].kept != NULL) {
+			int fd = open(SCREEN_KEPT, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+
+			(void)!write(fd, boots[i].kept, strlen(boots[i].kept));
+			close(fd);
+		}
+		screen_width = 1242;            /* the image's */
+		screen_size();
+		CHECK(screen_width == boots[i].width, "%s: the size is %u", boots[i].what, screen_width);
+		CHECK((host_statx(in_root(WIDGETS), 0, &x) == 0) == boots[i].widgets, "%s: the widgets", boots[i].what);
+	}
+	screen_width = 0;
+	screen_size();
+	CHECK(1, "a kernel without it");
 }
 
 /* Numbers from a boot argument or a job line with more digits than they can be. */
@@ -1186,6 +1232,7 @@ main(void)
 	scenario_exec();
 	scenario_zero_record();
 	scenario_widgets();
+	scenario_screen();
 
 	{
 		char command[700];

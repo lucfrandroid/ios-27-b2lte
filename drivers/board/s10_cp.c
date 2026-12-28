@@ -610,6 +610,9 @@ talk_done(struct cp_link *l, struct cp_files *files)
 	kfree_data(files->out, CP_FILES_ROOM);
 }
 
+uint32_t hakios_s10_sim(void);
+static volatile bool cp_talking;         /* what the SIM said is of now */
+
 static uint32_t
 talk_ms(unsigned level)
 {
@@ -627,8 +630,10 @@ talk(struct cp_link *l, struct cp_files *files, unsigned level)
 	if (!cp_boot_words(l)) {
 		return;
 	}
+	cp_talking = true;
 	/* INIT_END only with the phone's own settings (s10_cp_thread): without calibration nobody knows how it transmits */
 	alive = cp_talk(l, files, level >= 10 ? UINT32_MAX : talk_ms(level), level >= 10 ? CP_STAY : level == 9 ? CP_DATA : level == 8 ? CP_PIN : level == 7 ? CP_ASK : level == 6 ? CP_END : CP_HOLD, &state);
+	cp_talking = false;
 	cp_look("after the talk");
 	hakios_say("s10_cp: talk: the end: %s%s; %u frames, %u refused; settings read %u, written %u, failed %u\n", how_far[state],
 	    alive ? "" : ", it says that it CRASHED", l->frames, l->refused, files->reads, files->writes, files->failed);
@@ -770,6 +775,13 @@ cp_sysctl SYSCTL_HANDLER_ARGS
 }
 SYSCTL_PROC(_kern_hakios, OID_AUTO, cp, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, 0, 0, cp_sysctl, "I",
     "1: look at the modem, read only (boot-arg s10_cp=1); 2: its firmware copied into its memory, not started (s10_cp=2); 3: the modem started, listened to and switched off (s10_cp=3); 4: the same past its boot code (s10_cp=4); 5: its settings read from EFS and checked, the modem not touched (s10_cp=5); 6: the modem started with them for 20 s: IT TRANSMITS (s10_cp=6); 7: for a minute, asked for SIM and registration (s10_cp=7); 8: for five minutes, and the SIM's PIN taken once from the app (s10_cp=8); 9: the same, and one mobile data connection asked for, at home only, its packets carried by en1 (s10_cp=9); 10: the same without an end (s10_cp=10, without syssleep=1 or 3); 0: the modem is switched off, whichever was asked");
+
+/* The same for iOS' own telephony (iokit/Kernel/BoardBaseband.cpp), while the modem is on; all ones: it is not */
+uint32_t
+hakios_s10_sim(void)
+{
+	return cp_talking ? cp_sim_state() : UINT32_MAX;
+}
 
 /* What the app that asks for the PIN shows: cp_sim_state(); nothing of the PIN */
 static int

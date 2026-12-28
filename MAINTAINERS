@@ -390,6 +390,14 @@ T:	workbench/s10_ufs_test.c
 D:	Documentation/porting.md
 K:	ufs=, ufs_native=, ufs_write=, var_apfs=
 
+TELEPHONY, IOS' OWN (THE GALAXY S10'S MODEM)
+F:	drivers/iokit/BoardBaseband.cpp
+F:	drivers/iokit/s10_cp_qmi.h
+F:	components/cellular/
+T:	workbench/s10_cp_qmi_test.c
+D:	Documentation/s10-modem-plan.md
+K:	s10_cell
+
 THE DRIVERS' COMMON PARTS
 F:	drivers/board/kernel.h
 F:	drivers/board/log.h

@@ -396,3 +396,17 @@ if rest:
             plistlib.dump(job, f, fmt=plistlib.FMT_BINARY)
         count += 1
     print(f'  ... and {count} more jobs, started on demand only')
+
+# CELL_JOBS=BOOTARG: iOS' telephony too (CommCenter and its two helpers, which DENY keeps out: no Apple modem here), for a board
+# whose kernel shows it one with that boot-arg (the Galaxy S10's s10_cell, drivers/iokit/BoardBaseband.cpp). Without the boot-arg
+# iOS 27's launchd leaves the jobs out itself, names and all, and everything is as if they were not here. Apple's job files otherwise:
+# they start by themselves, and what they print, which may name the SIM, goes nowhere.
+if os.environ.get('CELL_JOBS'):
+    for name in ('', 'RootHelper', 'MobileHelper'):
+        with open(f'{src}/com.apple.CommCenter{name}.plist', 'rb') as f:
+            job = plistlib.load(f)
+        job.pop('_LimitLoadToDeviceTree', None)
+        job['_LimitLoadToBootarg'] = os.environ['CELL_JOBS']
+        with open(f'{dest}/com.apple.CommCenter{name}.plist', 'wb') as f:
+            plistlib.dump(job, f, fmt=plistlib.FMT_BINARY)
+    print(f"  CommCenter and its helpers, with the boot-arg {os.environ['CELL_JOBS']} only")

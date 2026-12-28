@@ -16,7 +16,8 @@ static const char *const mask_words[] = {
 /*
  * `line`, ended by a zero, is changed in place; false: not to be printed. Only the lines that os_log starts (a date, ... "] ") and ours
  * pass: what follows on other lines may be a value whose name was on the one before. A word with three digits or more, a run of bytes
- * in hexadecimal and what is in quotes become '#'; an IOKit error (0xe and seven digits) stays.
+ * in hexadecimal and what is in quotes become '#'; an IOKit error (0xe and seven digits) stays. A line that still has 14 digits or
+ * more, one or two at a time, is not printed: a number such as the IMEI may be in it, taken apart.
  */
 static bool
 log_mask(char *line)
@@ -83,6 +84,10 @@ log_mask(char *line)
 		r += len;
 	}
 	*w = 0;
-	return true;
+	n = 0;
+	for (const char *r = line; *r != 0; r++) {
+		n += strncmp(r, "0xe", 3) != 0 && isdigit((unsigned char)*r) != 0;
+	}
+	return n < 14;
 }
 #endif

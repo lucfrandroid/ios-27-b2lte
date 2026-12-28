@@ -31,11 +31,29 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include "log_mask.h"
 
-#define LINES           1500            /* to the console, for each start: the phone's log is not CommCenter's alone */
+/* to the console: so many at its start, then two a second, saved up to so many: a modem turned on ten minutes later is still told of */
+#define LINES           1500
+#define LINES_SAVED     600
 #define MAKER_QUALCOMM  1
+
+/* its connections' and its own programs' set-up: 56 % of boot-hw86's lines */
+static const char *const chatter[] = { "[DATA.Connection.", "[Data.Connection.", "[DATA.PDP", "[DATA.TechContext", "[DATA.pkt", "[DATA.Collocation",
+	"[xpc", "] added observer", "initializing network policy", "is not ready to be updated" };
+
+static bool
+says_little(const char *line)
+{
+	for (size_t i = 0; i < sizeof(chatter) / sizeof(chatter[0]); i++) {
+		if (strstr(line, chatter[i]) != NULL) {
+			return true;
+		}
+	}
+	return false;
+}
 
 /* With OS_ACTIVITY_DT_MODE (boot-arg exec_env) os_log writes to the standard error, values hidden elsewhere too: only log_mask()'s go on */
 static void *
@@ -45,14 +63,23 @@ say_masked(void *in)
 	FILE *f = fdopen((int)(intptr_t)in, "r");
 	const int console = open("/dev/console", O_WRONLY | O_NOCTTY);
 
+	time_t then = time(NULL);
+	long left = LINES;
+
 	/* read to the end whatever happens: a full pipe would stop CommCenter */
-	for (int said = 0; f != NULL && fgets(line, sizeof(line), f) != NULL;) {
+	while (f != NULL && fgets(line, sizeof(line), f) != NULL) {
+		const time_t now = time(NULL);
+
 		line[strcspn(line, "\n")] = 0;
-		if (console < 0 || said >= LINES || !log_mask(line) || strcmp(line, last) == 0) {
+		if (left < LINES_SAVED && now > then) {
+			left = now - then > LINES_SAVED || left + 2 * (now - then) > LINES_SAVED ? LINES_SAVED : left + 2 * (now - then);
+		}
+		then = now;
+		if (console < 0 || left <= 0 || !log_mask(line) || says_little(line) || strcmp(line, last) == 0) {
 			continue;
 		}
 		memcpy(last, line, sizeof(last));
-		said++;
+		left--;
 		const int n = snprintf(out, sizeof(out), "cc: %.240s\n", line);
 		(void)write(console, out, (size_t)n);
 	}

@@ -40,6 +40,17 @@ main(void)
 	is(H "called 'Jo", "called #");
 	is(H "doesn't wait", "doesn't wait");
 	is(H "for Zo\xc3\xab", "for Zo#");
+	/* an IMEI, a made up one, in every form: as it is, in groups, BCD as in the card's and the modem's files, hexadecimal, digit by digit */
+	is(H "imei 490154203237518", NULL);
+	is(H "is 490154203237518", "is #");
+	is(H "is 49-015420-323751-8", "is 49-#-#-8");
+	is(H "is 0x490154203237518f", "is #");
+	is(H "is 4a09514002237315f8", "is #");
+	is(H "is <490154 20323751 8f>", "is <# # 8f>");
+	is(H "is 4a 09 51 40 02 23 73 15 f8", "is #");
+	is(H "is 34 39 30 31 35 34 32 30", "is #");
+	is(H "is 4, 9, 0, 1, 5, 4, 2, 0, 3, 2, 3, 7, 5, 1, 8", NULL);
+	is(H "is 52, 57, 48, 49, 53, 52, 50, 48", NULL);
 	is("    value = 7;", NULL);
 	is("hakios: commcenter: radio 12", "hakios: commcenter: radio 12");
 	is("", NULL);

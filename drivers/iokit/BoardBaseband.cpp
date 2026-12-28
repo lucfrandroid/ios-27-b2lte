@@ -782,6 +782,7 @@ look_at_sim(__unused thread_call_param_t p, __unused thread_call_param_t q)
 {
 	static uint32_t last = QMI_NO_MODEM;
 	static bool last_known;
+	static uint32_t last_open;
 	const uint32_t sim = hakios_s10_sim(), was = last;
 	char imei[16] = "";
 	const bool known = with_imei && hakios_s10_imei(imei);
@@ -800,31 +801,39 @@ look_at_sim(__unused thread_call_param_t p, __unused thread_call_param_t q)
 	}
 	IOLockUnlock(lock);
 	(void)memset_s(&net, sizeof(net), 0, sizeof(net));
-	if (sim != last || known != last_known) {
+	/* count open pipes first: when CommCenter opens its first pipe after the modem, resend the current SIM state */
+	IOLockLock(lock);
+	for (uint32_t i = 0; i < PIPE_CLIENTS; i++) {
+		if (pipes[i] != NULL)
+			open++;
+	}
+	IOLockUnlock(lock);
+	const bool pipes_new = open > 0 && last_open == 0;
+
+	if (sim != last || known != last_known || pipes_new) {
 		IOLockLock(lock);
 		if ((sim == QMI_NO_MODEM) != (was == QMI_NO_MODEM)) {
 			log_counts(was != QMI_NO_MODEM);
 		}
 		for (uint32_t i = 0; i < PIPE_CLIENTS; i++) {
 			if (pipes[i] != NULL) {
-				open++;
-				told += sim != was && pipes[i]->simChanged(sim);
-				afresh += known && !last_known && pipes[i]->started();
+				told += (sim != was || pipes_new) && pipes[i]->simChanged(sim);
+				afresh += known && (!last_known || pipes_new) && pipes[i]->started();
 			}
 		}
 		IOLockUnlock(lock);
-		/* the SIM's state in Samsung's codes, as s10_cp says it; not the tries, nor the PIN's door */
 		if (sim == QMI_NO_MODEM) {
 			IOLog("s10_cell: the modem is off: told to %u of %u connections\n", told, open);
-		} else if (sim != was) {
-			IOLog("s10_cell: SIM state %x %x: told to %u of %u connections\n", sim >> 8 & 0xFF, sim & 0xFF, told, open);
+		} else if (sim != was || pipes_new) {
+			IOLog("s10_cell: SIM state %x %x: told to %u of %u connections%s\n", sim >> 8 & 0xFF, sim & 0xFF, told, open, pipes_new ? " (resent: pipes just opened)" : "");
 		}
-		if (known && !last_known) {
+		if (known && (!last_known || pipes_new)) {
 			IOLog("s10_cell: IMEI known: %u of %u connections start afresh to ask for it\n", afresh, open);
 		}
 		last = sim;
 		last_known = known;
 	}
+	last_open = open;
 	clock_interval_to_deadline(SIM_EVERY, kMillisecondScale, &deadline);
 	thread_call_enter_delayed(sim_call, deadline);
 }

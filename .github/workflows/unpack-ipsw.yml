@@ -1,0 +1,37 @@
+name: Unpack IPSW
+
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        default: "24B119"
+
+permissions:
+  contents: read
+
+jobs:
+  unpack:
+    runs-on: macos-26-intel
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: hakios
+      - name: Tools
+        run: |
+          brew install p7zip blacktop/tap/ipsw gawk xz python@3.12 || brew install p7zip ipsw
+          7z | head -3
+          ipsw version
+          df -h /
+      - name: Download IPSW
+        run: |
+          mkdir -p ios27 && cd ios27
+          ipsw download ipsw --device iPhone12,1 --build "${{ inputs.build }}" --yes
+          ls -la
+      - name: Unpack
+        run: |
+          cd ios27
+          bash ../hakios/darwin/tools/unpack.sh ./*.ipsw .
+          cat BuildManifest.plist | head -c 300
+          ls
+          df -h /

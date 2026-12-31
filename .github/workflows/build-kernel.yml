@@ -35,16 +35,14 @@ jobs:
         run: kernel/assemble.sh ../xnu-12377-hakios
       - name: Build kernel
         working-directory: hakios
-        run: kernel/build.sh 2>&1 | tail -n 200
-      - name: Build loader
-        working-directory: hakios
-        run: arch/arm64/boot/build.sh
+        run: |
+          set -o pipefail
+          kernel/build.sh 2>&1 | tail -n 300
       - name: Collect
         run: |
           mkdir -p out
           cp -R hakios/build/obj out/ 2>/dev/null || true
-          cp hakios/arch/arm64/boot/loader.efi out/ 2>/dev/null || true
-          tar -C out -czf kernel-out.tgz .
+                    tar -C out -czf kernel-out.tgz .
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}

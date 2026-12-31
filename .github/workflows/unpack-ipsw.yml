@@ -25,7 +25,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           df -h /
-          brew install sevenzip &
+          brew install sevenzip lld &
           mkdir -p ipswbin
           gh release download -R blacktop/ipsw -p 'ipsw_*_macOS_arm64.tar.gz' -D ipswbin
           ls ipswbin
@@ -38,7 +38,8 @@ jobs:
       - name: Download IPSW
         run: |
           mkdir -p ios27 && cd ios27
-          ipsw download ipsw --device iPhone12,1 --build "${{ inputs.build }}" --yes
+          ipsw download ipsw --help | grep -i "confirm\|yes\|build\|device\|resume\|ipsw.me"
+          ipsw download ipsw --device iPhone12,1 --build "${{ inputs.build }}" --confirm
           ls -la
       - name: Unpack
         run: |

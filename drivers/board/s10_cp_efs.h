@@ -140,7 +140,7 @@ cp_efs_file(struct cp_efs *e, const char *name, uint8_t *out, uint32_t n)
 static bool
 cp_settings_read(struct cp_efs *e, uint8_t *nv)
 {
-	static const char salt[] = "Samsung_Android_RIL";       /* with its last 0 */
+	static const char salt[] = "Samsung_Android_RIL";       /* without its last 0: seen on this phone's own files */
 	uint8_t sum[16], text[32];
 	uint32_t blank = 0;
 	uint64_t size;
@@ -166,7 +166,7 @@ cp_settings_read(struct cp_efs *e, uint8_t *nv)
 		cp_say("s10_cp: settings: read, but without their sum beside them: not used\n");
 		return false;
 	}
-	cp_md5(nv, CP_NV_BYTES, salt, sizeof(salt), sum);
+	cp_md5(nv, CP_NV_BYTES, salt, sizeof(salt) - 1, sum);
 	for (unsigned i = 0; i < 32; i++) {
 		uint8_t digit = sum[i / 2] >> (i % 2 == 0 ? 4 : 0) & 0xF;
 

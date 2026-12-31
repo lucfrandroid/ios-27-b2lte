@@ -8,7 +8,7 @@
  * extends of the size it was built for, and their virtual functions each in the place it has them. tools/lifs-check.py compares the
  * rest on the build machine (the length of those tables, which this code cannot see).
  *
- * Its mounts are read only, whatever is asked. What it logs goes through lifs_format() (lifs_core.h): no names.
+ * Its mounts are read only, whatever is asked, but for fskitd's own in memory (lifs_is_fskitd_root()). What it logs goes through lifs_format() (lifs_core.h): no names.
  *
  * The way in (text made executable, the classes registered under the kernel's own OSKext, the personality given to IOKit) is that of
  * Jesvi-iOS, xnu/files/bsd/dev/redwood_kextload.c and xnu/files/iokit/Kernel/RedwoodKextLoad.cpp, Apple Public Source License 2.0
@@ -115,18 +115,22 @@ lifs_find(const char *name)
 
 static int (*lifs_mount)(struct mount *, vnode_t, user_addr_t, vfs_context_t);
 
-/* its vfs_mount: read only from before it looks, and no way to turn that round later */
+/* its vfs_mount: a volume read only from before it looks, and no way to turn that round later */
 static int
 lifs_mount_read_only(struct mount *mp, vnode_t device, user_addr_t data, vfs_context_t context)
 {
+	const bool root = lifs_is_fskitd_root(vfs_statfs(mp)->f_mntonname);
 	int error;
 
 	if (vfs_iswriteupgrade(mp)) {
 		return EROFS;
 	}
-	vfs_setflags(mp, MNT_RDONLY);
+	if (!root) {
+		vfs_setflags(mp, MNT_RDONLY);
+	}
 	error = lifs_mount(mp, device, data, context);
-	IOLog("lifs: a mount, read only: %d\n", error);
+	IOLog("lifs: a mount, %s, %s: %d\n", root ? "fskitd's own in memory" : "a volume",
+	    vfs_isrdonly(mp) ? "read only" : "read and write", error);
 	return error;
 }
 
@@ -253,7 +257,7 @@ lifs_thread(__unused void *argument, __unused wait_result_t result)
 	if (wrong != NULL) {
 		IOLog("lifs: REFUSED: %s %s\n", wrong, what);
 	} else {
-		IOLog("lifs: loaded and started, mounts read only\n");
+		IOLog("lifs: loaded and started, volumes read only\n");
 	}
 	thread_terminate(current_thread());
 }

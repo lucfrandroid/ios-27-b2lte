@@ -21,6 +21,7 @@
 #include <sys/fcntl.h>
 #include <sys/dirent.h>
 #include <sys/proc.h>
+#include <sys/ubc.h>
 #include <sys/reboot.h>
 #include <sys/sysctl.h>
 #include <sys/uio.h>
@@ -792,6 +793,64 @@ reboot_thread(void *arg, __unused wait_result_t wr)
 	(void)b2l_halt_restart(kPERestartCPU);
 	reboot_kernel(RB_AUTOBOOT, NULL);
 }
+
+/*
+ * kern.hakios.screen: the width that iOS draws at. The app Resolution (userland/resolution) writes 828 or 1242: it is kept on the data
+ * volume and the phone restarts. Process 1 writes what was kept, before any program opens the display (init/init.c, screen_size()).
+ */
+extern int hakios_fb_resize(uint32_t width);            /* drivers/iokit/MiniIOMobileFramebuffer.cpp */
+extern uint32_t hakios_fb_width(void);
+static int
+screen_sysctl SYSCTL_HANDLER_ARGS
+{
+	static const char path[] = "/private/var/db/hakios-screen";
+	static uint32_t taken;
+	const char *who = cs_identity_get(current_proc());
+	uint32_t width = hakios_fb_width();
+	char line[16];
+	thread_t t;
+	void *file;
+	int error = SYSCTL_OUT(req, &width, sizeof(width));
+
+#pragma unused(oidp, arg1, arg2)
+	if (error != 0 || req->newptr == USER_ADDR_NULL) {
+		return error;
+	}
+	if (proc_selfpid() != 1 && (who == NULL || strcmp(who, "dev.hakios.resolution") != 0)) {
+		return EPERM;
+	}
+	if ((error = req->newlen != sizeof(width) ? EINVAL : SYSCTL_IN(req, &width, sizeof(width))) != 0) {
+		return error;
+	}
+	if (width != 828 && width != 1242) {
+		return EINVAL;
+	}
+	if (proc_selfpid() == 1) {
+		return hakios_fb_resize(width);
+	}
+	if (PE_halt_restart != b2l_halt_restart || pmu == NULL) {
+		return ENOTSUP;
+	}
+	if (!__sync_bool_compare_and_swap(&taken, 0, 1)) {
+		return EBUSY;
+	}
+	snprintf(line, sizeof(line), "%u\n", width);
+	if ((error = b2l_usb_file_open_write(path, 0644, &file)) == 0) {
+		error = b2l_usb_file_io(file, true, 0, line, (uint32_t)strlen(line));
+		const int closed = b2l_usb_file_close(file, path, error == 0);
+
+		error = error != 0 ? error : closed;
+	}
+	if (error == 0 && kernel_thread_start(reboot_thread, NULL, &t) == KERN_SUCCESS) {
+		thread_deallocate(t);
+		return 0;
+	}
+	taken = 0;
+	return error != 0 ? error : ENOMEM;
+}
+SYSCTL_DECL(_kern_hakios);
+SYSCTL_PROC(_kern_hakios, OID_AUTO, screen, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_ANYBODY, NULL, 0, screen_sysctl, "IU",
+    "the width iOS draws at; the app Resolution writes 828 or 1242: kept, and the phone restarts");
 
 extern void b2l_task_wchan(task_t task, int pid, void (*out)(const char *line)); /* loader_return.c */
 

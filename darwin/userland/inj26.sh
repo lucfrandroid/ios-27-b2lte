@@ -123,6 +123,8 @@ ${DYN/xnu-clang/xnu-clang++} -std=c++17 -fvisibility=hidden -dynamiclib -install
 # (components/location/inject_locationd_gnss.c; linked two-level to CoreGPS for the one Swift function it replaces)
 $DYN -dynamiclib -install_name /hakios/lib/libhakios-locationd.dylib -framework CoreFoundation -o "$O/libhakios-locationd.dylib" \
 	"$RN/../components/location/inject_locationd_gnss.c" "$RN/../components/location/tbd/CoreGPS.tbd"
+# CommCenter told that the modem needs no firmware from it (boot-arg s10_cell=1: components/cellular/inject_commcenter.c)
+$DYN -fblocks -dynamiclib -install_name /hakios/lib/libhakios-commcenter.dylib -framework CoreFoundation -Wl,-U,_DeviceIdentityIssueClientCertificateWithCompletion -o "$O/libhakios-commcenter.dylib" "$RN/../components/cellular/inject_commcenter.c"
 for f in "$O"/*.dylib "$O/HakiosAudio"; do
 	pac_strip "$f"
 	"$LDID" -S "$f"

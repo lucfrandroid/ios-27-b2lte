@@ -10,6 +10,7 @@
 	platform {
 		io-base = <0x10000000>;         // the SoC's peripherals: GIC 0x10101000 .. DECON 0x19030000, PMU 0x15860000
 		io-size = <0x10000000>;
+		ufs = <0x13D60000>;             // ufs@13D60000: reg's first entry; looked at only with ufs_native=
 		psci = "smc";                   // psci node: arm,psci, method smc (cpu_on 0xc4000003)
 		gic-dist = <0x10101000>;        // interrupt-controller@10100000 (arm,gic-400): reg's first entry
 		gic-cpu = <0x10102000>;         // ... its second: GICv2 CPU interface (no redistributors on this SoC)

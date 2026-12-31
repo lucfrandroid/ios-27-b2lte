@@ -68,6 +68,7 @@
 #include "cache.h"
 #include "mmio.h"
 #include "ufshc.h"
+#include "s10_ufs.h"
 #include "log.h"
 
 extern boolean_t pmap_valid_address(uint64_t addr);
@@ -1736,6 +1737,7 @@ hakios_ufs_quiesce(void)
 {
 	struct hc_put_back_result r;
 
+	s10_ufs_quiesce();
 	if (hc_kept_count != 0) {
 		hc_say_late("ufs: native: what happened in this run, again:\n");
 		for (uint32_t i = hc_kept_count > KEPT_LINES ? hc_kept_count - KEPT_LINES : 0; i < hc_kept_count; i++) {

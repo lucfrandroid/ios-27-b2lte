@@ -1354,6 +1354,50 @@ drop_stale_var(void)
 	}
 }
 
+/*
+ * The size of the picture that the owner chose in the app Resolution, given to the display before any program opens it. Widgets are kept
+ * as pictures: those of another size go.
+ */
+#define SCREEN_KEPT     "/private/var/db/hakios-screen"
+#define SCREEN_DRAWN    "/private/var/db/hakios-screen-drawn"
+
+static void
+screen_size(void)
+{
+	char text[32];
+	unsigned width = 0, drawn = 0;
+	size_t n = sizeof(width);
+	int fd;
+
+	if (first_line(SCREEN_KEPT, text, sizeof(text))) {
+		width = (unsigned)decimal_at_most(text, 9999);
+		if (sysctlbyname("kern.hakios.screen", NULL, NULL, &width, sizeof(width)) != 0) {
+			printf("  the display's size %u: not taken: %s\n", width, strerror(errno));
+		}
+	}
+	if (sysctlbyname("kern.hakios.screen", &width, &n, NULL, 0) != 0 || width == 0) {
+		return;
+	}
+	if ((fd = open(SCREEN_DRAWN, O_RDONLY, 0)) >= 0) {
+		if (read(fd, &drawn, sizeof(drawn)) != (ssize_t)sizeof(drawn)) {
+			drawn = 0;
+		}
+		close(fd);
+	}
+	if (drawn == width) {
+		return;
+	}
+	if (drawn != 0 && !remove_tree(WIDGETS, 0)) {
+		printf("  the widgets of another size: not removed: %s\n", strerror(errno));
+		return;
+	}
+	if ((fd = open(SCREEN_DRAWN, O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0) {
+		(void)write(fd, &width, sizeof(width));
+		close(fd);
+	}
+	printf("  the display is %u wide now, it was %u\n", width, drawn);
+}
+
 static int
 mount_var_apfs(void)
 {
@@ -1388,6 +1432,7 @@ mount_writable(void)
 		ok = 1;
 		check(ok, "mount the data volume (APFS on the flash, read-write) on /private/var");
 		drop_stale_var();
+		screen_size();
 	} else {
 		ok = mount("ramfs", "/private/var", 0, NULL) == 0;
 		if (!ok) {

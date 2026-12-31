@@ -133,6 +133,7 @@ static TUNABLE(uint32_t, gFBScale, "fbscale", 0);
  * agree, so the subtype goes with the size: 1440 is given the largest iPhone's. MobileGestalt reads scale and subtype from
  * the device tree, and init drops its cache at every boot. After the S9+ port's AppleCLCD::resize
  * (github.com/danstronics/ios27-s9plus-exynos). It overrides fbwidth=, fbheight= and fbscale=.
+ * The size that the owner chose in the app Resolution comes after it, from process 1 (hakios_fb_resize(), below).
  */
 static TUNABLE(uint32_t, gFBSize, "fb_size", 0);
 static const struct fb_size {
@@ -149,6 +150,18 @@ deviceTreeSet(const char * path, const char * name, uint32_t value)
 		node->setProperty(name, &value, sizeof(value));
 		node->release();
 	}
+}
+static uint32_t
+deviceTreeGet(const char * path, const char * name, uint32_t otherwise)
+{
+	IORegistryEntry * node = IORegistryEntry::fromPath(path, gIODTPlane);
+	OSData * data = node != NULL ? OSDynamicCast(OSData, node->getProperty(name)) : NULL;
+
+	if (data != NULL && data->getLength() == sizeof(uint32_t)) {
+		memcpy(&otherwise, data->getBytesNoCopy(), sizeof(uint32_t));
+	}
+	OSSafeReleaseNULL(node);
+	return otherwise;
 }
 /* Boot-arg fbtrace=N: log the first N calls of every selector (default 3). */
 static TUNABLE(uint32_t, gFBTrace, "fbtrace", 3);
@@ -332,6 +345,8 @@ extern "C" void hakios_cpufreq_hint(void);   /* board/adreno.c: "THE BUS HUNG" *
 #define CTL_INTF_FLUSH          0x110
 #define CTL_FLUSH_INTF          (1u << 31)              /* (dpu_hw_ctl.c: INTF_IDX, with CTL_INTF_FLUSH's bit for the interface) */
 class IOMobileFramebuffer;
+static IOMobileFramebuffer * gDisplay;          /* the one there is, for hakios_fb_resize() */
+static bool gOpened;                            /* a program has seen its size: it stays */
 static IOMobileFramebuffer * gFlipping;         /* the one that flips, for hakios_display_quiesce() */
 
 static inline uint64_t
@@ -558,6 +573,9 @@ public:
 	bool            fComposing;
 	uint32_t        fPanelWidth, fPanelHeight, fRowBytes;
 	uint32_t        fWidth, fHeight;        /* the display as user space sees it */
+	struct fb_size  fOwn;                   /* the identity's, fb_size=0, and its scale */
+	uint32_t        fOwnScale;
+	bool resize(uint32_t width);
 	MiniIOSurface * fDefaultSurface;
 	uint32_t        fSwapID;
 	uint32_t        fSwapsShown;
@@ -1003,21 +1021,10 @@ IOMobileFramebuffer::start(IOService * provider)
 		deviceTreeSet("/chosen", "display-scale", gFBScale);
 		deviceTreeSet("/product", "artwork-scale-factor", gFBScale);
 	}
-	if (gFBSize != 0) {
-		const struct fb_size * size = NULL;
-
-		for (unsigned i = 0; i < sizeof(kFBSizes) / sizeof(kFBSizes[0]); i++) {
-			size = kFBSizes[i].width == gFBSize ? &kFBSizes[i] : size;
-		}
-		if (size == NULL) {
-			printf("MiniIOMobileFramebuffer: fb_size=%u is not 1170, 1242 or 1440: ignored\n", gFBSize);
-		} else {
-			deviceTreeSet("/chosen", "display-scale", 3);
-			deviceTreeSet("/product", "artwork-scale-factor", 3);
-			deviceTreeSet("/product", "artwork-device-subtype", size->subtype);
-			fWidth = size->width;
-			fHeight = size->height;
-		}
+	fOwn = { fWidth, fHeight, deviceTreeGet("/product", "artwork-device-subtype", fHeight) };
+	fOwnScale = gFBScale != 0 ? gFBScale : ownScale;
+	if (gFBSize != 0 && !resize(gFBSize)) {
+		printf("MiniIOMobileFramebuffer: fb_size=%u is not 1170, 1242 or 1440: ignored\n", gFBSize);
 	}
 	fColumn = IONewZero(uint32_t, fPanelWidth);
 	fColumnWeight = IONewZero(uint16_t, fPanelWidth);
@@ -1093,8 +1100,53 @@ IOMobileFramebuffer::start(IOService * provider)
 	publishModes();
 	setName("disp0");
 	startReporting();
+	gDisplay = this;
 	registerService();
 	return true;
+}
+
+/* one of kFBSizes, or the identity's own */
+bool
+IOMobileFramebuffer::resize(uint32_t width)
+{
+	const struct fb_size * size = width == fOwn.width ? &fOwn : NULL;
+	const uint32_t scale = size != NULL ? fOwnScale : 3;
+
+	for (unsigned i = 0; size == NULL && i < sizeof(kFBSizes) / sizeof(kFBSizes[0]); i++) {
+		size = kFBSizes[i].width == width ? &kFBSizes[i] : NULL;
+	}
+	if (size == NULL) {
+		return false;
+	}
+	deviceTreeSet("/chosen", "display-scale", scale);
+	deviceTreeSet("/product", "artwork-scale-factor", scale);
+	deviceTreeSet("/product", "artwork-device-subtype", size->subtype);
+	fWidth = size->width;
+	fHeight = size->height;
+	HakiosMaliScaleSize(fWidth);
+	return true;
+}
+
+/* The owner's choice, from process 1 (drivers/board/usb_tools.c, kern.hakios.screen): only before any program opens the display */
+extern "C" int hakios_fb_resize(uint32_t width);
+extern "C" int
+hakios_fb_resize(uint32_t width)
+{
+	if (gDisplay == NULL || __atomic_load_n(&gOpened, __ATOMIC_ACQUIRE)) {
+		return EBUSY;
+	}
+	if (!gDisplay->resize(width)) {
+		return EINVAL;
+	}
+	gDisplay->publishModes();
+	printf("MiniIOMobileFramebuffer: display %ux%u, the owner's choice\n", gDisplay->fWidth, gDisplay->fHeight);
+	return 0;
+}
+extern "C" uint32_t hakios_fb_width(void);
+extern "C" uint32_t
+hakios_fb_width(void)
+{
+	return gDisplay != NULL ? gDisplay->fWidth : 0;
 }
 
 /* Keep a small copy of the frame that is about to be shown (the surface is the whole screen). */
@@ -3388,6 +3440,7 @@ IOMobileFramebufferUserClient::initWithTask(task_t owningTask, void * securityID
 	 */
 	fTask = owningTask;
 	task_reference(fTask);
+	__atomic_store_n(&gOpened, true, __ATOMIC_RELEASE);
 	{
 		char procname[32] = "?";
 		proc_selfname(procname, sizeof(procname));

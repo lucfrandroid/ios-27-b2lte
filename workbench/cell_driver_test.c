@@ -355,6 +355,32 @@ static void new_dns_bounces_the_link(void) { new_session(IP(1, 1, 1, 1), IP(8, 8
 static void new_second_dns_bounces_the_link(void) { new_session(IP(8, 8, 8, 8), 0, 1500, "UDU"); }
 static void new_mtu_bounces_the_link(void) { new_session(IP(8, 8, 8, 8), IP(8, 8, 4, 4), 1400, "UDU"); }
 
+/* ---- 6: another way than the IPA -------------------------------------------------------------------------------- */
+
+static unsigned other_sent;
+static bool other_ready = true;
+static bool other_transmit(uint8_t mux, const void *packet, size_t length) { other_sent++; return mux == CELL_MUX && packet != NULL && length > 0; }
+static unsigned other_poll(void (*receive)(uint8_t mux, const uint8_t *packet, size_t length)) { return receive == NULL; }
+static bool other_is_ready(void) { return other_ready; }
+static void other_status(char *to, size_t size) { snprintf(to, size, "(the other's)"); }
+
+static void
+another_way(void)
+{
+	static const struct hakios_cell_way way = { "another", true, other_transmit, other_poll, other_is_ready, other_status };
+
+	hakios_cell_attach_on(&way);
+	start_session(IP(10, 20, 30, 40), IP(8, 8, 8, 8), 0, 1500);     /* (its own attach, on the IPA, changes nothing) */
+	CHECK(send_frame(udp_frame(router_mac, IP(10, 20, 30, 40), IP(1, 1, 1, 1), 0, 40000, 53, 80)), "sent");
+	CHECK(other_sent == 1 && to_modem == 0, "by the other way: %u, %u", other_sent, to_modem);
+	data_ready = false;
+	cell_poll();
+	CHECK(session.up, "the IPA's state is nothing to it");
+	other_ready = false;
+	cell_poll();
+	CHECK(!session.up && strcmp(link_changes, "UD") == 0, "taken down with its own: %s", link_changes);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -363,7 +389,7 @@ main(int argc, char **argv)
 		{ "subnet_broadcast_not_sent", subnet_broadcast_not_sent }, { "unicast_to_the_router_sent", unicast_to_the_router_sent },
 		{ "fragment_forwarded_not_swallowed", fragment_forwarded_not_swallowed },
 		{ "port_67_elsewhere_forwarded", port_67_elsewhere_forwarded }, { "dhcp_not_answered_counted", dhcp_not_answered_counted },
-		{ "data_path_stopped", data_path_stopped }, { "other_mux_dropped", other_mux_dropped },
+		{ "data_path_stopped", data_path_stopped }, { "other_mux_dropped", other_mux_dropped }, { "another_way", another_way },
 		{ "new_dns_bounces_the_link", new_dns_bounces_the_link }, { "new_second_dns_bounces_the_link", new_second_dns_bounces_the_link },
 		{ "new_mtu_bounces_the_link", new_mtu_bounces_the_link },
 	};

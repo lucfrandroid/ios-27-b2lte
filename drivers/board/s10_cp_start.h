@@ -23,6 +23,7 @@
 #define BOX_PENDING     0x14u           /* INTSR0: bits 16 and up, what the modem raised */
 #define BOX_WORD(n)     (0x80u + 4 * (n))
 #define BOX_WORDS       64u             /* MAX_MBOX_NUM */
+#define AP_CONFIRMED    (1u << 1)       /* of word 2: the device tree's sbi_ap_status_pos, mask 0xF */
 #define SMC_CP          0x82000700u     /* LOS modem_v1.h, SMC_ID; pmucal_cp.h: 3 reads and 4 writes CP_CTRL_S (0) */
 #define SMC_SSS_CLOCK   0x82001011u     /* LOS modem_v1.h, SMC_ID_CLK: 0 on, 1 off */
 #define CP_CONTINUE     8u              /* LOS link_device_shmem.c, MODE_CP_CHECK_CONTINUE */
@@ -167,6 +168,9 @@ cp_start(struct cp_start *s)
 	if (checked != CP_BOOTED) {
 		return checked;
 	}
+	/* whose the boot state of step 6 is: said by its code after step 5, or there before it */
+	cp_say("s10_cp: start: before the mailbox is cleared: words %x %x %x %x, AP2CP_CFG %x\n", cp_rd(CP_BOX, BOX_WORD(0)),
+	    cp_rd(CP_BOX, BOX_WORD(1)), cp_rd(CP_BOX, BOX_WORD(2)), cp_rd(CP_BOX, BOX_WORD(3)), cp_rd(CP_CFG, 0));
 	/* LOS modem_ctrl_s5000ap.c s5000ap_on() */
 	CP_STEP("4, the mailbox cleared, our state %x\n", s->state);
 	for (unsigned i = 0; i < BOX_WORDS; i++) {
@@ -174,6 +178,7 @@ cp_start(struct cp_start *s)
 	}
 	cp_wr(CP_BOX, BOX_WORD(2), s->state);
 	CP_STEP("5, AP2CP_CFG: its processor runs from here\n");
+	cp_say("s10_cp: start: right before it runs: its state %x\n", cp_rd(CP_BOX, BOX_WORD(3)));
 	cp_wr(CP_CFG, 0, 1);
 	if (cp_rd(CP_CFG, 0) != 1) {
 		cp_say("s10_cp: start: AP2CP_CFG does not stay\n");
@@ -185,12 +190,21 @@ cp_start(struct cp_start *s)
 		return cp_given_up() ? CP_GIVEN_UP : CP_SILENT;
 	}
 	if ((s->message & 0x80) == 0) {
-		/* link_device_shmem.c shmem_start_download(): the rings empty, the word BOOT */
-		CP_STEP("7, BOOT in the shared memory, then its first message, 5 s at most\n");
+		/*
+		 * link_device_shmem.c shmem_start_download(): the rings empty, the word BOOT. Then modem_ctrl_s5000ap.c
+		 * s5000ap_modem_boot_confirm(), of the same ioctl: status 1. The modem's boot code waits for that status, looks at the
+		 * word once, and only then at its ring: the word must be there first
+		 */
+		CP_STEP("7, BOOT in the shared memory, then our status 1; its first message, 5 s at most\n");
 		for (uint32_t at = 8; at < RINGS_END; at += 4) {
 			cp_wr(CP_IPC, at, 0);
 		}
 		cp_wr(CP_IPC, 0, IPC_BOOT_MAGIC);
+		if (cp_rd(CP_IPC, 0) != IPC_BOOT_MAGIC) {
+			cp_say("s10_cp: start: BOOT does not stay in the shared memory\n");
+			return CP_REFUSED;
+		}
+		cp_wr(CP_BOX, BOX_WORD(2), s->state | AP_CONFIRMED);
 		if (s->words) {
 			return CP_BOOTED;
 		}

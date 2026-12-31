@@ -522,6 +522,11 @@ echo "/hakios/lib/libhakios-weather.dylib Weather WeatherWidget WeatherIntents W
 # there at the first exec. /var is writable and kept across runs, so the library can be replaced over SSH
 # between two launches of the App Store -- a change to it then costs a rebuild of one dylib and a kill, not
 # a new image and a new boot (the difference is about eight minutes a question).
+# The App Store catalog's configuration, on unless turned off explicitly (STOREFRONT= ...): the storefront
+# activation and its switches below are the validated defaults (tools/sapd/README.md, "App Store catalog").
+STOREFRONT=${STOREFRONT-1}
+STORE_PROCS=${STORE_PROCS:-"amsaccountsd AppStore accountsd jetpackassetd"}
+STORE_CONF=${STORE_CONF:-'HAKIOS_MAKE_TYPES=1;HAKIOS_FAKE_MEDIA_TOKEN=1;HAKIOS_NO_APPSSO=1;HAKIOS_FIX_ICONS=1'}
 if [ -n "${STOREFRONT:-}" ]; then
 	if [ -n "${STORE_FROM_VAR:-}" ]; then
 		mkdir -p $T/var/hakios

@@ -42,15 +42,13 @@ can write to a card.
 - Read side by side with the `lifs.kext` of the KDK of 26.5, which is this XNU's: the same arguments of the vnode and
   volume operations at the same offsets, the same structures. That is reading, not running.
 - Three of its instructions (LDAPR) do not exist on the M4 cores and are not emulated in the kernel: made LDAR when loaded.
-- Its mounts are read only, whatever is asked, so is the disk. What it logs is written without its strings.
+- A volume's mount is read only, whatever is asked, so is the disk (fskitd's own in memory is not: boot-hw72 below). What it logs is written without its strings.
 
 ## `lifs=1`: not known
 
-- **It has never run.** A difference that was missed would be a panic. Off by default.
+- It has run since boot-hw69, without a volume mounted yet. A difference that was missed would be a panic. Off by default.
 - Whether iOS then mounts the card: `diskarbitrationd` to `userfsd` to `lifs` is what the files suggest. It may wait for a
   user at the console or for the device to be unlocked.
-- iOS also puts a file system of its own in memory through `lifs` (`/var/mobile/Library/LiveFiles`). Read only like the
-  rest, it may fail to make its folders there.
 - The way in follows JESVI, who loads iOS 16.5's `lifs.kext` on the S20 (`redwood_kextload.c`, APSL 2.0).
 
 ## Why boot-hw69 probed the card and never mounted it
@@ -71,4 +69,33 @@ can write to a card.
   answered EROFS, 30. It answers EACCES now (`disk_open()`, `s10_sd.c`).
 - By the same code, the first mount makes no check (0x100004504), and the other path, the only one that may repair, leaves it
   out for a disk opened to read only (0x100006070): a dirty volume is not repaired.
-- **Not known: what comes after the open.** Its own log says so with `UVFSService` in `exec_env` and in `inject.conf`.
+- Proved on boot-hw72: "open:error:13", then opened to read, and the exFAT volume loaded.
+
+## Why boot-hw72 loaded the volume and did not mount it
+
+- [M] fskitd: "Failed to make mount path: ... Code=30 Read-only file system", and diskarbitrationd has the same 30 (0x1E).
+  Taking the volume out again (ejectVolume, ejectDisk, UVFSService's exit) is only what follows.
+- The folder is made in `/private/var/mobile/Library/LiveFiles`, fskitd's own file system in memory, which goes through `lifs`
+  too. Our loader forced it read only as it does a card: the fault was ours. It is mounted as fskitd asks now
+  (`lifs_is_fskitd_root()`), and it alone, by its path. Every other mount, so every volume, is still forced read only, and
+  the card's driver still has no write command.
+- **Not known: what comes after the folder.** Next is the mount of the volume through `lifs`, the first of its kind here (a
+  panic there is possible), then the file provider (`userfs_provider`) that Files shows it by.
+
+## Why boot-hw73 mounted the volume and panicked
+
+- [M] fskitd's file system in memory is mounted to read and write, and the volume's mount succeeds for fskitd and
+  diskarbitrationd. 5 to 20 ms later: `backtrace.c:84`, assertion failed, in fskitd.
+- By the panic's stack: a file is looked up, the volume's trigger mounts it in the kernel, `lifs` prepares an
+  `IOMemoryDescriptor`, and `upl_create()` records who asked for the pages (`UPL_DEBUG`, on in a development kernel). The
+  record keeps 32-bit offsets from the kernel's text. `lifs` is in `kernel_map`, 0xb3766180c away on that boot: no fit.
+- A frame out of reach is recorded as `_backtrace_packed_out_of_reach` now, Apple's own answer on x86_64
+  (`kernel/patches/0004-mach.patch`). All packed backtraces go through that one function: pages' requests and commits, zone
+  logging, VM objects.
+- Not chosen: `lifs` within 2 GB of the kernel. With this phone's memory `kernel_map` begins beyond that, so it would take a
+  place in the kernel's image with its pages made executable. Nor `UPL_DEBUG` off: it changes a structure's size and leaves
+  the other users of the same record.
+- Read for a second trap of the kind: the read-write lock's debug entry (`lock_rw.c`) keeps the same 32 bits without a check,
+  so a panic text may name a wrong caller there, no more. Allocation tags and task references by caller find no kext for
+  `lifs` and take their default. `VM_KERNEL_UNSLIDE` and telemetry are 64-bit. `lifs`' own logs go through our loader.
+- **Not known: whether the kernel's mount of the volume ends well,** then reads and paging through `lifs`.

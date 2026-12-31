@@ -421,6 +421,7 @@ GenericARMPE::start(IOService * provider)
 	MiniFairPlayStart();
 	MiniIOHIDResourceStart();
 	MiniIOReportStart();
+	BoardBasebandStart(this);
 	registerWakeSettings();
 	return true;
 }

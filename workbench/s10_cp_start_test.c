@@ -37,6 +37,9 @@ cp_wr(enum cp_block b, uint32_t offset, uint32_t value)
 	assert(b != CP_PMU || offset == 0x3000 || offset == 0x3020);
 	assert(b != CP_BOX || offset == 0x1C || (offset >= 0x80 && offset < 0x180));
 	assert(b != CP_BOX || offset != 0x80 || value == 0);
+	/* status 1 in our word: the modem looks for BOOT once, right then */
+	assert(b != CP_BOX || offset != 0x88 || (value & 0x1E) == 0 || ((value & 0x1E) == 2 && regs[CP_IPC][0] == 0x424F4F54 &&
+	    value == (regs[CP_BOX][0x88 / 4] | 2) && regs[CP_IPC][6] == 0));
 	assert(b != CP_CFG || (offset == 0 && value == 1 && ctrl_s == 0x12348008 && play.answer == 0));
 	assert(b != CP_IPC || (offset < 40 && offset != 4));
 	if (b == CP_BOX && offset == 0x1C) {
@@ -136,10 +139,10 @@ main(void)
 	assert(cp_our_state(26, 1, 0xA10013) == (0x20u | 26u << 6 | 0x11u << 18) && (cp_our_state(0, 2, 0) >> 14 & 3) == 1);
 
 	assert(run((struct play){ .boot_after = 300, .message_after = 1000, .message = 0xC1 }, true) == CP_MESSAGE);
-	assert(strstr(last, "stop") != NULL && regs[CP_IPC][0] == 0x424F4F54);
+	assert(strstr(last, "stop") != NULL && regs[CP_IPC][0] == 0x424F4F54 && (regs[CP_BOX][0x88 / 4] & 0x1E) == 2);
 	assert(run((struct play){ .not_finished = 50, .boot_after = 300, .message_after = 1000, .message = 0xC1 }, true) == CP_MESSAGE);
 	/* silence: none at all, or after its boot code */
-	assert(run((struct play){ 0 }, true) == CP_SILENT && regs[CP_IPC][0] == 0);
+	assert(run((struct play){ 0 }, true) == CP_SILENT && regs[CP_IPC][0] == 0 && (regs[CP_BOX][0x88 / 4] & 0x1E) == 0);
 	assert(run((struct play){ .boot_after = 100 }, true) == CP_BOOTED);
 	/* wrong answers: a word that is no message, a message nobody knows */
 	assert(run((struct play){ .boot_after = 100, .message_after = 200, .message = 0x41 }, true) == CP_BOOTED);

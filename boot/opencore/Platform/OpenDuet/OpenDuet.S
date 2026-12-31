@@ -29,6 +29,23 @@ duet_config:
 start:
 	msr	daifset, #0xf
 	mov	x20, x0                 /* the device tree */
+#ifdef DUET_RECOVERY_AT_START
+	/* a bring-up test with no screen and no UART, for an Exynos 9820 (Galaxy S10): if it ever gets here, the phone
+	 * restarts into its recovery at once. Samsung's reboot to recovery: INFORM3 = 0x12345674 and SYSIP_DAT0 = 0xFF
+	 * (sec_reboot.c, exynos-reboot.c), then RST_STAT = 0 and SWRESET = 1 << 1 in the PMU (0x15860000) */
+	ldr	x9, =0x15860000
+	ldr	w10, =0x12345674
+	str	w10, [x9, #0x80c]
+	mov	w10, #0xff
+	str	w10, [x9, #0x810]
+	str	wzr, [x9, #0x404]
+	mov	w10, #2
+	ldr	x11, =0x15863a00
+	dsb	sy
+	str	w10, [x11]
+	dsb	sy
+8:	b	8b
+#endif
 	/* the first sign of life, before anything can fail: 64 magenta lines at the top of the bootloader's screen
 	 * (the MMU and the caches off: plain memory). A phone that keeps its logo never ran this. */
 	adr	x9, duet_config

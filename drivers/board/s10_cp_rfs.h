@@ -6,7 +6,8 @@
  *
  * The requests, {length of all, command, number, ...}, as Jesvi, tools/cellular/live-modem.c (MIT) serves them on the
  * Galaxy S20, after postmarketOS' mifmon.c; checked against what this phone's own libsec-ril.so does (class Nv, read as
- * data, nothing copied). Not yet seen in use on this phone.
+ * data, nothing copied). On boot-hw77 it read no settings, wrote both halves (0 and 0x80000, one write each), asked to delete a
+ * file (0x0B) and to open three.
  */
 #ifndef HAKIOS_S10_CP_RFS_H
 #define HAKIOS_S10_CP_RFS_H
@@ -57,18 +58,20 @@ static void
 cp_files_nv(struct cp_files *f, struct cp_link *l, uint32_t n)
 {
 	const bool write = f->in[4] != NV_READ;
-	uint32_t at = n >= 14 ? cp_get(f->in + 6) : 0, bytes = n >= 14 ? cp_get(f->in + 10) : 0;
+	uint32_t changed = 0, at = n >= 14 ? cp_get(f->in + 6) : 0, bytes = n >= 14 ? cp_get(f->in + 10) : 0;
 	bool good = n >= 14 && at <= CP_NV_BYTES && bytes <= CP_NV_BYTES - at && (write ? bytes <= n - 14 : bytes <= f->room - 15);
 
 	for (uint32_t i = at; good && i < at + bytes; i++) {
 		if (write) {
+			changed += f->nv[i] != f->in[14 + i - at];
 			f->nv[i] = f->in[14 + i - at];
 			f->known[i / 8] |= 1u << i % 8;
 		} else {
 			good = (f->known[i / 8] >> i % 8 & 1) != 0;
 		}
 	}
-	cp_say("s10_cp: files: settings %s at %x, %u bytes: %s\n", write ? "written (memory only)" : "read", at, bytes, good ? "done" : "FAILED");
+	cp_say("s10_cp: files: settings %s at %x, %u bytes, %u of them changed: %s\n", write ? "written (memory only)" : "read", at, bytes, changed,
+	    good ? "done" : "FAILED");
 	*(write ? &f->writes : &f->reads) += 1;
 	f->failed += !good;
 	if (good && !write) {

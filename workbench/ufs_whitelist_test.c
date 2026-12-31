@@ -27,6 +27,7 @@ uint64_t kvtophys(vm_offset_t va __unused) { not_here("kvtophys"); }
 boolean_t pmap_valid_address(uint64_t addr __unused) { not_here("pmap_valid_address"); }
 void FlushPoC_DcacheRegion(vm_offset_t va __unused, size_t length __unused) { not_here("FlushPoC_DcacheRegion"); }
 boolean_t ml_set_interrupts_enabled(boolean_t enable __unused) { not_here("ml_set_interrupts_enabled"); }
+void s10_ufs_quiesce(void) {}               /* board/s10_ufs.c, another board's */
 unsigned int cpu_broadcast_xcall(uint32_t *s __unused, boolean_t x __unused, void (*f)(void *) __unused, void *p __unused) { not_here("cpu_broadcast_xcall"); }
 
 extern char log_text[];

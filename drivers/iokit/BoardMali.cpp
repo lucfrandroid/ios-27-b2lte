@@ -379,7 +379,7 @@ static bool gScaleOn;                   /* boot-arg fb_gpu=1: HakiosMaliScale() 
  * its height and width less one (its output for the four sizes compared). */
 #define SCALE_SLICE_WORD        155
 #define SCALE_SIZE_WORD         161
-static uint32_t gScaleWidth;            /* boot-arg fb_size */
+static uint32_t gScaleWidth;            /* the display's, HakiosMaliScaleSize() */
 static bool
 scales(MiniIOSurface * s)
 {
@@ -395,6 +395,12 @@ scales(MiniIOSurface * s)
 	default:
 		return w == MALI_SCALE_SRC_W && h == MALI_SCALE_SRC_H;
 	}
+}
+
+void
+HakiosMaliScaleSize(uint32_t width)
+{
+	gScaleWidth = width;
 }
 
 void
@@ -712,7 +718,6 @@ HakiosMaliStart(void)
 	HakiosMali * gpu;
 
 	gMaliLock = IOLockAlloc();
-	(void)PE_parse_boot_argn("fb_size", &gScaleWidth, sizeof(gScaleWidth));
 	(void)PE_parse_boot_argn("mali_flush", &gMaliFlush, sizeof(gMaliFlush));
 	(void)PE_parse_boot_argn("b2l_flush_lazy", &gMaliFlushLazy, sizeof(gMaliFlushLazy));
 	(void)PE_parse_boot_argn("b2l_snap", &gMaliSnap, sizeof(gMaliSnap));

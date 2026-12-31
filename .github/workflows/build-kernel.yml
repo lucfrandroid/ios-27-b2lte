@@ -1,0 +1,45 @@
+name: Build kernel and loader
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-26-intel
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: hakios
+      - name: Select Xcode
+        run: |
+          ls /Applications | grep -i xcode || true
+          XC="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)"
+          [ -n "$XC" ] && sudo xcode-select -s "$XC/Contents/Developer"
+          xcrun --sdk iphoneos --show-sdk-path
+      - name: Host tools
+        working-directory: hakios
+        run: scripts/setup-macos.sh --install
+      - name: Assemble kernel
+        working-directory: hakios
+        run: kernel/assemble.sh ../xnu-12377-hakios
+      - name: Build kernel
+        working-directory: hakios
+        run: kernel/build.sh 2>&1 | tail -n 200
+      - name: Build loader
+        working-directory: hakios
+        run: arch/arm64/boot/build.sh
+      - name: Collect
+        run: |
+          mkdir -p out
+          cp -R hakios/build/obj out/ 2>/dev/null || true
+          cp hakios/arch/arm64/boot/loader.efi out/ 2>/dev/null || true
+          tar -C out -czf kernel-out.tgz .
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "kernel-${{ github.run_id }}" kernel-out.tgz --repo "${{ github.repository }}" --title "kernel-${{ github.run_id }}" --notes "kernel and loader"

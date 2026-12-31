@@ -26,7 +26,6 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
-          brew list --versions gawk llvm python@3.12 xz
           scripts/setup-macos.sh --check || true
           missing=""
           for p in gawk llvm python@3.12 xz; do brew list --versions $p >/dev/null 2>&1 || missing="$missing $p"; done

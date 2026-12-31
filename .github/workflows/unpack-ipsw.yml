@@ -22,15 +22,17 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
           HOMEBREW_NO_ENV_HINTS: "1"
+          GH_TOKEN: ${{ github.token }}
         run: |
           df -h /
-          brew list --versions p7zip sevenzip llvm python@3.12 gawk xz 2>/dev/null || true
-          (command -v 7z >/dev/null || brew install --force-bottle sevenzip) &
-          curl -fsSL -o ipsw.tgz "$(curl -fsSL https://api.github.com/repos/blacktop/ipsw/releases/latest | python3 -c "import json,sys;print([a['browser_download_url'] for a in json.load(sys.stdin)['assets'] if 'macOS_x86_64' in a['name'] and a['name'].endswith('.tar.gz')][0])")"
-          mkdir -p ipswbin && tar -xzf ipsw.tgz -C ipswbin
+          brew install --force-bottle sevenzip &
+          mkdir -p ipswbin
+          gh release download -R blacktop/ipsw -p '*macOS*x86_64*.tar.gz' -D ipswbin || gh release download -R blacktop/ipsw -p '*macOS*.tar.gz' -D ipswbin
+          ls ipswbin
+          tar -xzf ipswbin/*.tar.gz -C ipswbin
           wait
           sudo cp "$(find ipswbin -name ipsw -type f | head -1)" /usr/local/bin/ipsw
-          command -v 7z || sudo ln -s "$(command -v 7zz)" /usr/local/bin/7z
+          sudo ln -sf "$(command -v 7zz)" /usr/local/bin/7z
           7z | head -2
           ipsw version
       - name: Download IPSW

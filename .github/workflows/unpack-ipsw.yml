@@ -25,7 +25,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           df -h /
-          brew install sevenzip lld &
+          brew install sevenzip lld bash &
           mkdir -p ipswbin
           gh release download -R blacktop/ipsw -p 'ipsw_*_macOS_arm64.tar.gz' -D ipswbin
           ls ipswbin
@@ -44,7 +44,7 @@ jobs:
       - name: Unpack
         run: |
           cd ios27
-          bash ../hakios/darwin/tools/unpack.sh ./*.ipsw .
+          PATH="/opt/homebrew/bin:$PATH" /opt/homebrew/bin/bash ../hakios/darwin/tools/unpack.sh ./*.ipsw .
           cat BuildManifest.plist | head -c 300
           ls
           df -h /

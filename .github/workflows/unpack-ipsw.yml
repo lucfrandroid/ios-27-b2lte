@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   unpack:
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
@@ -25,14 +25,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           df -h /
-          brew install --force-bottle sevenzip &
+          brew install sevenzip &
           mkdir -p ipswbin
-          gh release download -R blacktop/ipsw -p '*macOS*x86_64*.tar.gz' -D ipswbin || gh release download -R blacktop/ipsw -p '*macOS*.tar.gz' -D ipswbin
+          gh release download -R blacktop/ipsw -p 'ipsw_*_macOS_arm64.tar.gz' -D ipswbin
           ls ipswbin
-          tar -xzf ipswbin/*.tar.gz -C ipswbin
+          tar -xzf ipswbin/ipsw_*_macOS_arm64.tar.gz -C ipswbin
           wait
-          sudo cp "$(find ipswbin -name ipsw -type f | head -1)" /usr/local/bin/ipsw
-          sudo ln -sf "$(command -v 7zz)" /usr/local/bin/7z
+          sudo cp "$(find ipswbin -name ipsw -type f | head -1)" /opt/homebrew/bin/ipsw
+          sudo ln -sf "$(command -v 7zz)" /opt/homebrew/bin/7z
           7z | head -2
           ipsw version
       - name: Download IPSW

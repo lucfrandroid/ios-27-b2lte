@@ -23,7 +23,7 @@ jobs:
         run: |
           curl -fsSL https://github.com/mamba-org/micromamba-releases/releases/latest/download/micromamba-osx-64 -o /tmp/mm
           chmod +x /tmp/mm
-          /tmp/mm create -y -q -p "$HOME/tools" -c conda-forge bash 7zip lld=20 python=3.12 gawk xz
+          /tmp/mm create -y -q -p "$HOME/tools" -c conda-forge bash sed grep coreutils findutils diffutils 7zip lld=20 python=3.12 gawk xz
           mkdir -p ipswbin
           gh release download -R blacktop/ipsw -p 'ipsw_*_macOS_x86_64.tar.gz' -D ipswbin
           tar -xzf ipswbin/ipsw_*_macOS_x86_64.tar.gz -C ipswbin

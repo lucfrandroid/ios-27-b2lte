@@ -20,17 +20,15 @@ jobs:
           XC="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)"
           [ -n "$XC" ] && sudo xcode-select -s "$XC/Contents/Developer"
           xcrun --sdk iphoneos --show-sdk-path
-      - name: Host tools
-        working-directory: hakios
+      - name: Tools
         env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          GH_TOKEN: ${{ github.token }}
         run: |
-          scripts/setup-macos.sh --check || true
-          missing=""
-          for p in gawk llvm python@3.12 xz; do brew list --versions $p >/dev/null 2>&1 || missing="$missing $p"; done
-          [ -z "$missing" ] || brew install $missing
-          brew install autoconf automake libtool lld
+          curl -fsSL https://github.com/mamba-org/micromamba-releases/releases/latest/download/micromamba-osx-64 -o /tmp/mm
+          chmod +x /tmp/mm
+          /tmp/mm create -y -q -p "$HOME/tools" -c conda-forge clang=20 clangxx=20 lld=20 llvm-tools=20 python=3.12 gawk xz autoconf automake libtool make
+          echo "$HOME/tools/bin" >> "$GITHUB_PATH"
+          echo "XNU_CLANG_DIR=$HOME/tools/bin" >> "$GITHUB_ENV"
       - name: Assemble kernel
         working-directory: hakios
         run: kernel/assemble.sh ../xnu-12377-hakios

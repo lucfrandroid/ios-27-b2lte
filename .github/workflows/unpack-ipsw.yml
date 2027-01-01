@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   unpack:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
@@ -19,20 +19,18 @@ jobs:
           path: hakios
       - name: Tools
         env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-          HOMEBREW_NO_INSTALL_CLEANUP: "1"
-          HOMEBREW_NO_ENV_HINTS: "1"
           GH_TOKEN: ${{ github.token }}
         run: |
-          df -h /
-          brew install sevenzip lld bash &
+          curl -fsSL https://github.com/mamba-org/micromamba-releases/releases/latest/download/micromamba-osx-64 -o /tmp/mm
+          chmod +x /tmp/mm
+          /tmp/mm create -y -q -p "$HOME/tools" -c conda-forge bash 7zip lld=20 python=3.12 gawk xz
           mkdir -p ipswbin
-          gh release download -R blacktop/ipsw -p 'ipsw_*_macOS_arm64.tar.gz' -D ipswbin
-          ls ipswbin
-          tar -xzf ipswbin/ipsw_*_macOS_arm64.tar.gz -C ipswbin
-          wait
-          sudo cp "$(find ipswbin -name ipsw -type f | head -1)" /opt/homebrew/bin/ipsw
-          sudo ln -sf "$(command -v 7zz)" /opt/homebrew/bin/7z
+          gh release download -R blacktop/ipsw -p 'ipsw_*_macOS_x86_64.tar.gz' -D ipswbin
+          tar -xzf ipswbin/ipsw_*_macOS_x86_64.tar.gz -C ipswbin
+          cp "$(find ipswbin -name ipsw -type f | head -1)" "$HOME/tools/bin/ipsw"
+          ln -sf "$HOME/tools/bin/7zz" "$HOME/tools/bin/7z"
+          echo "$HOME/tools/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/tools/bin:$PATH"
           7z | head -2
           ipsw version
       - name: Download IPSW
@@ -44,7 +42,7 @@ jobs:
       - name: Unpack
         run: |
           cd ios27
-          PATH="/opt/homebrew/bin:$PATH" /opt/homebrew/bin/bash ../hakios/darwin/tools/unpack.sh ./*.ipsw .
+          bash ../hakios/darwin/tools/unpack.sh ./*.ipsw .
           cat BuildManifest.plist | head -c 300
           ls
           df -h /

@@ -39,7 +39,7 @@ jobs:
           rm -rf "$HOME/theos/sdks"
           git clone -q --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks.git "$HOME/theos/sdks"
           git -C "$HOME/theos/sdks" sparse-checkout set iPhoneOS16.5.sdk
-          /tmp/mm create -y -q -p "$HOME/llvm" -c conda-forge clang=20 llvm-tools=20 lld=20
+          /tmp/mm create -y -q -p "$HOME/llvm" -c conda-forge clang=20 llvm-tools=20 lld=20 acpica zstd
           echo "$HOME/tools/bin" >> "$GITHUB_PATH"
           echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
           echo "DARWIN_SDK=$HOME/theos/sdks/iPhoneOS16.5.sdk" >> "$GITHUB_ENV"
@@ -63,12 +63,63 @@ jobs:
           lunch hakios_${{ inputs.board }}-userdebug
           export PATH="$PATH:$HOME/llvm/bin"
           mka bootimage
-          ls -la out/target/product/${{ inputs.board }}
+          ls -la out/target/product/${{ inpu      - name: Phone firmware
+        env:
+          FW_TOKEN: ${{ secrets.FIRMWARE_TOKEN }}
+        run: |
+          git clone -q --depth 1 "https://x-access-token:${FW_TOKEN}@github.com/${{ github.repository_owner }}/b2l-firmware.git" fwsrc
+          F=hakios/firmware/beyond2lte/fw
+          mkdir -p "$F"
+          V=fwsrc/vendor-firmware
+          cp "$V/bcmdhd_sta.bin_b1" "$F/bcm4375-fw.bin"
+          cp "$V/nvram.txt_CS01_semco_b1" "$F/bcm4375-nvram.txt"
+          cp "$V/bcmdhd_clm.blob" "$F/bcm4375-clm.blob"
+          cp "$V"/bcm4375B1_semco.hcd "$V"/bcm4375B0_semco.hcd "$V"/mfc_fw.bin "$F/"
+          rm -rf fwsrc
+          ls "$F"
       - name: Userland libraries and RAM disk
         working-directory: hakios
         env:
-          HAKIOS_BOARD: beyond1lte
+          HAKIOS_BOARD: beyond2lte
         run: |
           bash darwin/userland/inj26.sh
           bash darwin/userland/root26-darwin.sh
-          ls -la ../ios27 | head -40
+      - name: UEFI firmware
+        run: |
+          cd hakios-ios27
+          python3 tools/srctree.py boot/firmware/mu assemble --tree "$GITHUB_WORKSPACE/mu"
+          cd "$GITHUB_WORKSPACE/mu"
+          export PATH="$PATH:$HOME/llvm/bin"
+          make -C Mu_Basecore/BaseTools -j4 2>&1 | tail -n 20
+          cd "$GITHUB_WORKSPACE/hakios"
+          MU="$GITHUB_WORKSPACE/mu" OUT="$GITHUB_WORKSPACE/out" IOS="$GITHUB_WORKSPACE/ios27" CLANG_BIN="$HOME/llvm/bin" bash device/samsung/beyond2lte/image/firmware.sh 2>&1 | tail -n 60
+      - name: Boot image
+        run: |
+          cd hakios
+          export PATH="$PATH:$HOME/llvm/bin"
+          MU="$GITHUB_WORKSPACE/mu" OUT="$GITHUB_WORKSPACE/out" IOS="$GITHUB_WORKSPACE/ios27" bash device/samsung/beyond2lte/image/image.sh
+          ls -la "$GITHUB_WORKSPACE/out"
+      - name: Root image for userdata
+        working-directory: hakios
+        env:
+          HAKIOS_BOARD: beyond2lte
+        run: |
+          df -h /
+          LAUNCHDAEMONS="$GITHUB_WORKSPACE/ios27/jobs26" WORK="$GITHUB_WORKSPACE/ios27/image-tree-prune" \
+            python3 darwin/tools/mkimage26.py --prune "$GITHUB_WORKSPACE/out/userdata.img"
+          ls -la "$GITHUB_WORKSPACE/out"
+      - name: Compress
+        run: |
+          cd out
+          for f in boot.img userdata.img; do [ -f "$f" ] && zstd -q -T0 -10 "$f" -o "$f.zst"; done
+          shasum -a 256 boot.img userdata.img > SHA256SUMS
+          ls -la
+      - uses: actions/upload-artifact@v4
+        with:
+          name: b2l-images
+          path: |
+            out/boot.img.zst
+            out/userdata.img.zst
+            out/SHA256SUMS
+          retention-days: 7
+          compression-level: 0

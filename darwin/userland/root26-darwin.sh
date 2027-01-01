@@ -17,7 +17,7 @@ RN=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # shellcheck source=env.sh
 source "$RN/userland/env.sh"
 sed_inplace() {
-	if [ "$(uname -s)" = Darwin ]; then sed -i '' "$@"; else sed -i "$@"; fi
+	if [ "$(uname -s)" = Darwin ] && ! sed --version > /dev/null 2>&1; then sed -i '' "$@"; else sed -i "$@"; fi
 }
 T=$IOS/root26-darwin-tree
 JOBS=${JOBS-"

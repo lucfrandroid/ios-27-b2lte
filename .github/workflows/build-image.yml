@@ -39,6 +39,7 @@ jobs:
           rm -rf "$HOME/theos/sdks"
           git clone -q --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks.git "$HOME/theos/sdks"
           git -C "$HOME/theos/sdks" sparse-checkout set iPhoneOS16.5.sdk
+          /tmp/mm create -y -q -p "$HOME/llvm" -c conda-forge clang=20 llvm-tools=20 lld=20
           echo "$HOME/tools/bin" >> "$GITHUB_PATH"
           echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
           echo "DARWIN_SDK=$HOME/theos/sdks/iPhoneOS16.5.sdk" >> "$GITHUB_ENV"
@@ -60,6 +61,7 @@ jobs:
         run: |
           source ./envsetup.sh
           lunch hakios_${{ inputs.board }}-userdebug
+          export PATH="$PATH:$HOME/llvm/bin"
           mka bootimage
           ls -la out/target/product/${{ inputs.board }}
       - name: Userland libraries and RAM disk

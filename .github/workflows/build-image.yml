@@ -36,13 +36,12 @@ jobs:
           gh release download -R ProcursusTeam/ldid -p 'ldid_macosx_x86_64' -D "$HOME/tools/bin" || true
           chmod +x "$HOME/tools/bin/ldid_macosx_x86_64" && mv "$HOME/tools/bin/ldid_macosx_x86_64" "$HOME/tools/bin/ldid"
           git clone -q --depth 1 https://github.com/theos/theos.git "$HOME/theos"
+          rm -rf "$HOME/theos/sdks"
           git clone -q --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks.git "$HOME/theos/sdks"
           git -C "$HOME/theos/sdks" sparse-checkout set iPhoneOS16.5.sdk
           echo "$HOME/tools/bin" >> "$GITHUB_PATH"
           echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
           echo "DARWIN_SDK=$HOME/theos/sdks/iPhoneOS16.5.sdk" >> "$GITHUB_ENV"
-          echo "CPATH=$HOME/tools/include" >> "$GITHUB_ENV"
-          echo "LIBRARY_PATH=$HOME/tools/lib" >> "$GITHUB_ENV"
       - name: Download and unpack iOS
         run: |
           mkdir -p ios27 && cd ios27

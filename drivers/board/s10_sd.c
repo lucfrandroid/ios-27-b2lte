@@ -523,7 +523,7 @@ hakios_s10_sd_init(void)
 	const struct hakios_board *b = hakios_board();
 
 	if (!PE_parse_boot_argn("s10_sd", &sd_level, sizeof(sd_level)) || sd_level == 0 || b == NULL || b->name == NULL ||
-	    strcmp(b->name, "beyond1lte") != 0) {
+	    (strcmp(b->name, "beyond1lte") != 0 && strcmp(b->name, "beyond2lte") != 0)) {
 		return;
 	}
 	alive = (volatile uint8_t *)ml_io_map(ALIVE_PA, 0x1000);

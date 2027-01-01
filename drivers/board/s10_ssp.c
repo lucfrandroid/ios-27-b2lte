@@ -903,7 +903,7 @@ hakios_s10_ssp_init(void)
 	thread_t thread;
 
 	if (!PE_parse_boot_argn("s10_ssp", &steps, sizeof(steps)) || steps == 0 || b == NULL || b->name == NULL ||
-	    strcmp(b->name, "beyond1lte") != 0) {
+	    (strcmp(b->name, "beyond1lte") != 0 && strcmp(b->name, "beyond2lte") != 0)) {
 		return;
 	}
 	peric1 = s10_peric1_pins();             /* NULL where PERIC1 is not clocked: then none of it is touched */

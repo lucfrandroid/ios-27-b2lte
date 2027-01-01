@@ -89,7 +89,7 @@ s10_ufs_board(void)
 {
 	const struct hakios_board *b = hakios_board();
 
-	return b != NULL && b->name != NULL && strcmp(b->name, "beyond1lte") == 0;
+	return b != NULL && b->name != NULL && (strcmp(b->name, "beyond1lte") == 0 || strcmp(b->name, "beyond2lte") == 0);
 }
 
 bool

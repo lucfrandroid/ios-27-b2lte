@@ -958,7 +958,7 @@ hakios_s10_cp_init(void)
 	 * mobile data connection asked for on the APN that kern.hakios.cp_apn was given, its packets carried by en1: what iOS sends
 	 * goes out; 10 also, on kern.hakios.cp=10, in place of 9: the same until kern.hakios.cp=0, refused with syssleep=1 or 3
 	 */
-	if (!PE_parse_boot_argn("s10_cp", &on, sizeof(on)) || on == 0 || b == NULL || b->name == NULL || strcmp(b->name, "beyond1lte") != 0) {
+	if (!PE_parse_boot_argn("s10_cp", &on, sizeof(on)) || on == 0 || b == NULL || b->name == NULL || (strcmp(b->name, "beyond1lte") != 0 && strcmp(b->name, "beyond2lte") != 0)) {
 		return;
 	}
 	cp_level = on;

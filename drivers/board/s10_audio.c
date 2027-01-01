@@ -1151,7 +1151,7 @@ hakios_s10_audio_init(void)
 	thread_t thread;
 
 	if (!PE_parse_boot_argn("s10_audio", &on, sizeof(on)) || on == 0 || b == NULL || b->name == NULL ||
-	    strcmp(b->name, "beyond1lte") != 0) {
+	    (strcmp(b->name, "beyond1lte") != 0 && strcmp(b->name, "beyond2lte") != 0)) {
 		return;
 	}
 	/* (its own thread: the bring-up bit-bangs I2C and waits, for some hundreds of milliseconds) */

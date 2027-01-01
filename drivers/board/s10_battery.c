@@ -338,7 +338,7 @@ hakios_s10_battery_init(void)
 	thread_t thread;
 
 	if (!PE_parse_boot_argn("s10_battery", &battery_level, sizeof(battery_level)) || battery_level == 0 || b == NULL || b->name == NULL ||
-	    strcmp(b->name, "beyond1lte") != 0) {
+	    (strcmp(b->name, "beyond1lte") != 0 && strcmp(b->name, "beyond2lte") != 0)) {
 		return;
 	}
 	bus.pins = (volatile uint8_t *)ml_io_map(S10_ALIVE_PINS, 0x1000);

@@ -379,7 +379,7 @@ hakios_s10_haptic_init(void)
 	thread_t thread;
 
 	if (!PE_parse_boot_argn("s10_haptic", &on, sizeof(on)) || on == 0 || b == NULL || b->name == NULL ||
-	    strcmp(b->name, "beyond1lte") != 0) {
+	    (strcmp(b->name, "beyond1lte") != 0 && strcmp(b->name, "beyond2lte") != 0)) {
 		return;
 	}
 	pins = (volatile uint8_t *)ml_io_map(HAP_PINS_PA, 0x1000);

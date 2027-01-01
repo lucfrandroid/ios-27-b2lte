@@ -2921,7 +2921,7 @@ hakios_s10_wifi_init(void)
 	thread_t thread;
 
 	if (!PE_parse_boot_argn("s10_wifi", &on, sizeof(on)) || on == 0 || b == nullptr || b->name == nullptr ||
-	    strcmp(b->name, "beyond1lte") != 0) {
+	    (strcmp(b->name, "beyond1lte") != 0 && strcmp(b->name, "beyond2lte") != 0)) {
 		return;
 	}
 	if (kernel_thread_start(s10_wifi_thread, nullptr, &thread) == KERN_SUCCESS) {

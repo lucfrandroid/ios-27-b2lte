@@ -337,7 +337,7 @@ hakios_sec_ts_init(void)
 	if (!PE_parse_boot_argn("touchscreen", &enabled, sizeof(enabled)) || enabled <= 0) {
 		return;
 	}
-	if (b == NULL || b->name == NULL || strcmp(b->name, "beyond1lte") != 0) {
+	if (b == NULL || b->name == NULL || (strcmp(b->name, "beyond1lte") != 0 && strcmp(b->name, "beyond2lte") != 0)) {
 		return;
 	}
 	i2c = (volatile uint8_t *)ml_io_map(HSI2C_PHYS, 0x1000);

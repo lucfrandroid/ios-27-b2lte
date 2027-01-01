@@ -127,7 +127,7 @@ hakios_s10_torch_init(void)
 	int e, major;
 
 	if (!PE_parse_boot_argn("s10_torch", &on, sizeof(on)) || on == 0 || b == NULL || b->name == NULL ||
-	    strcmp(b->name, "beyond1lte") != 0) {
+	    (strcmp(b->name, "beyond1lte") != 0 && strcmp(b->name, "beyond2lte") != 0)) {
 		return;
 	}
 	if ((bus.pins = s10_peric1_pins()) == NULL) {

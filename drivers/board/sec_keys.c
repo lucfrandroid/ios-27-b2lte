@@ -93,7 +93,7 @@ hakios_sec_keys_init(void)
 	thread_t thread;
 
 	(void)PE_parse_boot_argn("sec_keys", &enabled, sizeof(enabled));
-	if (enabled <= 0 || b == NULL || b->name == NULL || strcmp(b->name, "beyond1lte") != 0) {
+	if (enabled <= 0 || b == NULL || b->name == NULL || (strcmp(b->name, "beyond1lte") != 0 && strcmp(b->name, "beyond2lte") != 0)) {
 		return;
 	}
 	gpio = (volatile uint8_t *)ml_io_map(GPIO_ALIVE_PHYS, 0x1000);

@@ -177,7 +177,7 @@ hakios_s10_sleep_init(void)
 	uint32_t on = 0, powered = 0;
 
 	if (!PE_parse_boot_argn("syssleep", &on, sizeof(on)) || on == 0 || on > 3 || b == NULL || b->name == NULL ||
-	    strcmp(b->name, "beyond1lte") != 0) {
+	    (strcmp(b->name, "beyond1lte") != 0 && strcmp(b->name, "beyond2lte") != 0)) {
 		return;
 	}
 	intr = (volatile uint8_t *)ml_io_map(S10_INTR, S10_INTR_SIZE);

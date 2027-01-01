@@ -1773,7 +1773,7 @@ hakios_s10_mfc_init(void)
 	uint32_t on = 0;
 	int major;
 
-	if (!PE_parse_boot_argn("s10_mfc", &on, sizeof(on)) || on == 0 || b == NULL || b->name == NULL || strcmp(b->name, "beyond1lte") != 0) {
+	if (!PE_parse_boot_argn("s10_mfc", &on, sizeof(on)) || on == 0 || b == NULL || b->name == NULL || (strcmp(b->name, "beyond1lte") != 0 && strcmp(b->name, "beyond2lte") != 0)) {
 		return;
 	}
 	level = on % 10;

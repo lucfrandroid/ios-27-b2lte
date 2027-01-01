@@ -421,7 +421,7 @@ hakios_s10_bt_init(void)
 	thread_t thread;
 
 	if (!PE_parse_boot_argn("s10_bt", &on, sizeof(on)) || on == 0 || b == NULL || b->name == NULL ||
-	    strcmp(b->name, "beyond1lte") != 0) {
+	    (strcmp(b->name, "beyond1lte") != 0 && strcmp(b->name, "beyond2lte") != 0)) {
 		return;
 	}
 	alive = (volatile uint8_t *)ml_io_map(PIN_ALIVE_PA, 0x1000);

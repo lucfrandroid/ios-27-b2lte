@@ -1038,7 +1038,7 @@ hakios_s10_camera_init(void)
 	int major;
 
 	if (!PE_parse_boot_argn("s10_cam", &level, sizeof(level)) || level == 0 || b == NULL || b->name == NULL ||
-	    strcmp(b->name, "beyond1lte") != 0) {
+	    (strcmp(b->name, "beyond1lte") != 0 && strcmp(b->name, "beyond2lte") != 0)) {
 		return;
 	}
 	(void)PE_parse_boot_argn("s10_cam_focus", &focus_asked, sizeof(focus_asked));

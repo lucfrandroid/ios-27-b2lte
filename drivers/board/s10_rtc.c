@@ -39,7 +39,7 @@ hakios_s10_rtc_seconds(int64_t earliest)
 	int e;
 
 	if (!PE_parse_boot_argn("s10_rtc", &on, sizeof(on)) || on == 0 || b == NULL || b->name == NULL ||
-	    strcmp(b->name, "beyond1lte") != 0) {
+	    (strcmp(b->name, "beyond1lte") != 0 && strcmp(b->name, "beyond2lte") != 0)) {
 		return 0;
 	}
 	if (!s10_acpm_open(&apm)) {

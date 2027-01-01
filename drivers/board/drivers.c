@@ -60,7 +60,7 @@ touch_controller_init(void)
 	const struct hakios_board *b = hakios_board();
 
 	/* (the Galaxy S10: a Samsung sec_ts on the Exynos's HSI2C, which the board table has no feature for) */
-	if (b != NULL && b->name != NULL && strcmp(b->name, "beyond1lte") == 0) {
+	if (b != NULL && b->name != NULL && (strcmp(b->name, "beyond1lte") == 0 || strcmp(b->name, "beyond2lte") == 0)) {
 		hakios_sec_ts_init();
 		hakios_sec_keys_init();
 		hakios_s10_sleep_init();        /* boot-arg syssleep=N: the system's sleep (after the keys, one of which wakes it) */
@@ -121,7 +121,7 @@ hakios_drivers_init(void)
 		/* the Galaxy S10's Mali-G76 (board/mali.c): only with boot-arg mali=N, its first N steps of bring-up */
 		const struct hakios_board *b = hakios_board();
 		uint32_t steps = 0;
-		if (b != NULL && b->name != NULL && strcmp(b->name, "beyond1lte") == 0 &&
+		if (b != NULL && b->name != NULL && (strcmp(b->name, "beyond1lte") == 0 || strcmp(b->name, "beyond2lte") == 0) &&
 		    PE_parse_boot_argn("mali", &steps, sizeof(steps)) && steps != 0) {
 			hakios_mali_init();
 		}

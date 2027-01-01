@@ -28,7 +28,7 @@ jobs:
           chmod +x /tmp/mm
           /tmp/mm create -y -q -p "$HOME/tools" -c conda-forge clang=20 clangxx=20 lld=20 llvm=20 llvm-tools=20 python=3.12 gawk xz autoconf automake libtool make
           ls "$HOME/tools/lib" | grep -i lto || true
-          [ -e "$HOME/tools/lib/libLTO.dylib" ] || ln -s "$(ls "$HOME"/tools/lib/libLTO*.dylib | head -1)" "$HOME/tools/lib/libLTO.dylib"
+          [ -e "$HOME/tools/lib/libLTO.dylib" ] || cp "$(ls "$HOME"/tools/lib/libLTO*.dylib | head -1)" "$HOME/tools/lib/libLTO.dylib"
           echo "$HOME/tools/bin" >> "$GITHUB_PATH"
           echo "XNU_CLANG_DIR=$HOME/tools/bin" >> "$GITHUB_ENV"
       - name: Assemble kernel

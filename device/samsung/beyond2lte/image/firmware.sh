@@ -11,9 +11,9 @@ export IOS=${IOS:-$TOP/../ios27} PYTHON_COMMAND=${PYTHON3:-python3}
 LOADER_OUT=$OUT LOADER_CFLAGS='-DPAYLOAD_BASE=0x8E000000ULL -DPAYLOAD_MAX_SIZE=0x08000000ULL -DPAYLOAD_PARTITION="BOOT" -DLOG_PARTITION_DQMDBG' \
 	bash "$TOP/arch/arm64/boot/build.sh"
 
-PKG=$MU/Platforms/Samsung/beyond2ltePkg; DRIVERS=$MU/Silicon/Samsung/SamsungPkg/Drivers; HERE=$TOP/device/samsung/beyond2lte/mu
+PKG=$MU/Platforms/Samsung/beyond1ltePkg; DRIVERS=$MU/Silicon/Samsung/SamsungPkg/Drivers; HERE=$TOP/device/samsung/beyond2lte/mu
 KEEP=$(mktemp -d)
-CHANGED=("$PKG/Include/DXE.inc" "$PKG/beyond2lte.dsc" "$PKG/Drivers/B2LTouchDxe/B2LTouchDxe.c" "$DRIVERS/UfsDxe/UfsDxe.c" "$DRIVERS/UfsDxe/UfsDxe.h")
+CHANGED=("$PKG/Include/DXE.inc" "$PKG/beyond1lte.dsc" "$PKG/Drivers/B2LTouchDxe/B2LTouchDxe.c" "$DRIVERS/UfsDxe/UfsDxe.c" "$DRIVERS/UfsDxe/UfsDxe.h")
 EFI=$PKG/B2LXnuEmbedded/XnuLoader.efi
 for i in "${!CHANGED[@]}"; do cp -p "${CHANGED[$i]}" "$KEEP/$i"; done
 [ ! -f "$EFI" ] || cp -p "$EFI" "$KEEP/efi"
@@ -33,18 +33,18 @@ def change(path, old, new):
     text = open(path).read()
     assert text.count(old) == 1, f'{path}: {old!r} is there {text.count(old)} times'
     open(path, 'w').write(text.replace(old, new))
-p, usb = sys.argv[1], '  %sbeyond2ltePkg/Drivers/B2LUsbDeviceDxe/B2LUsbDeviceDxe.inf\n'
+p, usb = sys.argv[1], '  %sbeyond1ltePkg/Drivers/B2LUsbDeviceDxe/B2LUsbDeviceDxe.inf\n'
 open(p + '/Include/DXE.inc', 'a').write(usb % 'INF ')
-touch = '  beyond2ltePkg/Drivers/B2LTouchDxe/B2LTouchDxe.inf\n'
-change(p + '/beyond2lte.dsc', touch, touch + usb % '')
+touch = '  beyond1ltePkg/Drivers/B2LTouchDxe/B2LTouchDxe.inf\n'
+change(p + '/beyond1lte.dsc', touch, touch + usb % '')
 change(p + '/Drivers/B2LTouchDxe/B2LTouchDxe.c', ' TimerPeriodic,\n', ' TimerCancel,\n')
 E
-export WORKSPACE=$MU EDK_TOOLS_PATH=$MU/Mu_Basecore/BaseTools B2L_BOARD=beyond2lte
+export WORKSPACE=$MU EDK_TOOLS_PATH=$MU/Mu_Basecore/BaseTools B2L_BOARD=beyond1lte
 export EDK_TOOLS_BIN=$EDK_TOOLS_PATH/Source/C/bin CLANG_BIN=${CLANG_BIN:-$(dirname "$(command -v clang)")}/
 export PATH=$EDK_TOOLS_PATH/BinWrappers/PosixLike:$EDK_TOOLS_BIN:$CLANG_BIN:$PATH
 PACKAGES_PATH=$MU/Mu_Basecore:$MU/Platforms/Samsung:$MU/Common/Mu:$MU/Common/Mu_OEM_Sample:$MU/Silicon/Samsung:$MU/Silicon/Silicium
 for d in Silicium-ACPI Silicium-ACPI/Platforms/Samsung Silicium-ACPI/SoCs/Samsung; do [ ! -d "$MU/$d" ] || PACKAGES_PATH=$PACKAGES_PATH:$MU/$d; done
 export PACKAGES_PATH
-(cd "$MU" && build -a AARCH64 -t CLANGPDB -b RELEASE -n 4 -p beyond2ltePkg/beyond2lte.dsc \
+(cd "$MU" && build -a AARCH64 -t CLANGPDB -b RELEASE -n 4 -p beyond1ltePkg/beyond1lte.dsc \
 	-D FD_BASE=0xC9000000 -D FD_SIZE=0x400000 -D FD_BLOCKS=0x400 -D ENABLE_SECUREBOOT=0 -D DEVICE_MODEL=0)
-cp "$MU/Build/beyond2ltePkg/RELEASE_CLANGPDB/FV/SILICIUM_UEFI.fd" "$OUT/"
+cp "$MU/Build/beyond1ltePkg/RELEASE_CLANGPDB/FV/SILICIUM_UEFI.fd" "$OUT/"

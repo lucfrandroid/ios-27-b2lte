@@ -8,7 +8,7 @@ on() { "${adb[@]}" shell "$1" < /dev/null; }
 size=$(wc -c < "$image" | tr -d ' '); want=$(shasum -a 256 "$image" | cut -c1-64)
 [ "$("${adb[@]}" get-state < /dev/null 2>/dev/null)" = recovery ] || { echo "the phone is not in TWRP" >&2; exit 1; }
 [ "$(head -c 8 "$image")" = 'ANDROID!' ] && [ "$size" -le 57671680 ] || { echo "not an image for BOOT" >&2; exit 1; }
-on '[ "$(id -u)" = 0 ] && [ "$(getprop ro.boot.em.model)" = SM-G975F ] &&
+on '[ "$(id -u)" = 0 ] && [ "$(getprop ro.boot.em.model)" = SM-G973F ] &&
 	[ "$(readlink -f /dev/block/by-name/boot)" = /dev/block/sda14 ] && [ "$(blockdev --getsize64 /dev/block/sda14)" = 57671680 ] &&
 	! grep -q "^/dev/block/sda14 " /proc/mounts && echo GUARD_OK' | grep -q GUARD_OK || { echo "not the S10 this is for: nothing written" >&2; exit 1; }
 "${adb[@]}" push "$image" /tmp/boot.img < /dev/null

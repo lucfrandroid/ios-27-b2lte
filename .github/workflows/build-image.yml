@@ -1,0 +1,73 @@
+name: Build boot image
+
+on:
+  workflow_dispatch:
+    inputs:
+      board:
+        default: "beyond2lte"
+
+permissions:
+  contents: write
+
+jobs:
+  image:
+    runs-on: macos-26-intel
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: hakios
+      - uses: actions/checkout@v4
+        with:
+          path: hakios-ios27
+          ref: ios-27
+      - name: Tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          curl -fsSL https://github.com/mamba-org/micromamba-releases/releases/latest/download/micromamba-osx-64 -o /tmp/mm
+          chmod +x /tmp/mm
+          /tmp/mm create -y -q -p "$HOME/tools" -c conda-forge bash sed grep coreutils findutils diffutils 7zip lld=20 python=3.12 gawk xz autoconf automake libtool make openssl pkg-config dtc nasm
+          mkdir -p ipswbin
+          gh release download -R blacktop/ipsw -p 'ipsw_*_macOS_x86_64.tar.gz' -D ipswbin
+          tar -xzf ipswbin/ipsw_*_macOS_x86_64.tar.gz -C ipswbin
+          cp "$(find ipswbin -name ipsw -type f | head -1)" "$HOME/tools/bin/ipsw"
+          ln -sf "$HOME/tools/bin/7zz" "$HOME/tools/bin/7z"
+          gh release download -R ProcursusTeam/ldid -p 'ldid_macosx_x86_64' -D "$HOME/tools/bin" || true
+          chmod +x "$HOME/tools/bin/ldid_macosx_x86_64" && mv "$HOME/tools/bin/ldid_macosx_x86_64" "$HOME/tools/bin/ldid"
+          git clone -q --depth 1 https://github.com/theos/theos.git "$HOME/theos"
+          git clone -q --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks.git "$HOME/theos/sdks"
+          git -C "$HOME/theos/sdks" sparse-checkout set iPhoneOS16.5.sdk
+          echo "$HOME/tools/bin" >> "$GITHUB_PATH"
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+          echo "DARWIN_SDK=$HOME/theos/sdks/iPhoneOS16.5.sdk" >> "$GITHUB_ENV"
+          echo "CPATH=$HOME/tools/include" >> "$GITHUB_ENV"
+          echo "LIBRARY_PATH=$HOME/tools/lib" >> "$GITHUB_ENV"
+      - name: Download and unpack iOS
+        run: |
+          mkdir -p ios27 && cd ios27
+          ipsw download ipsw --device iPhone12,1 --build 24B119 --confirm
+          bash ../hakios/darwin/tools/unpack.sh ./*.ipsw .
+          rm -f ./*.ipsw
+          df -h /
+      - name: Kernel
+        working-directory: hakios
+        run: |
+          set -o pipefail
+          kernel/assemble.sh ../xnu-12377-hakios
+          kernel/build.sh 2>&1 | tail -n 200
+      - name: Bootimage payload
+        working-directory: hakios
+        run: |
+          source ./envsetup.sh
+          lunch hakios_${{ inputs.board }}-userdebug
+          mka bootimage
+          ls -la out/target/product/${{ inputs.board }}
+      - name: Userland libraries and RAM disk
+        working-directory: hakios
+        env:
+          HAKIOS_BOARD: beyond1lte
+        run: |
+          bash darwin/userland/inj26.sh
+          bash darwin/userland/root26-darwin.sh
+          ls -la ../ios27 | head -40

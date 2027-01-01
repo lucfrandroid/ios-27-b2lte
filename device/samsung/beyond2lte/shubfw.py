@@ -2,10 +2,10 @@
 """The sensor hub's firmware for the kernel's s10_ssp=3 (drivers/board/s10_ssp.c), out of the phone's own boot image.
 
 It is Samsung's and Broadcom's: the repository has neither it nor what this makes. Samsung's kernel carries one patch for
-each kind of board, as text (<... Crc=.. BlobLength=.. PatchAddress=..><Blob=HEX>); the Galaxy S10+ of revision 26 takes
+each kind of board, as text (<... Crc=.. BlobLength=.. PatchAddress=..><Blob=HEX>); the Galaxy S10 of revision 26 takes
 the one whose CRC is 236.
 
-usage: shubfw.py BOOT.IMG OUT      OUT: fw/bcm_sensorhub_s10.bin of the small image (firmware/beyond2lte/fw/)
+usage: shubfw.py BOOT.IMG OUT      OUT: fw/bcm_sensorhub_s10.bin of the small image (firmware/beyond1lte/fw/)
 """
 import pathlib, re, struct, sys
 
@@ -39,7 +39,7 @@ def main():
         pathlib.Path(sys.argv[2]).write_bytes(patch)
         print(f'{sys.argv[2]}: {len(patch)} bytes, {len(records)} writes')
         return
-    sys.exit('no patch of CRC 236 in there: not a boot image of a Galaxy S10+ (SM-G975F), or compressed')
+    sys.exit('no patch of CRC 236 in there: not a boot image of a Galaxy S10 (SM-G973F), or compressed')
 
 
 if __name__ == '__main__':

@@ -73,12 +73,12 @@ def main():
                    check=True)
     subprocess.run([a.objcopy, '-O', 'binary', str(work / 'shim.elf'), str(work / 'shim.bin')], check=True)
     shim = (work / 'shim.bin').read_bytes()
-    dtb = (a.mu / 'Resources/DTBs/beyond2lte.dtb').read_bytes()
+    dtb = (a.mu / 'Resources/DTBs/beyond1lte.dtb').read_bytes()
     (work / 'kernel').write_bytes(shim + fd + dtb)
     (work / 'ramdisk').write_bytes(b'')
     subprocess.run([sys.executable, str(a.mu / 'Resources/Scripts/mkbootimg.py'), '--kernel', str(work / 'kernel'),
                     '--ramdisk', str(work / 'ramdisk'), '--header_version', '1', '--pagesize', str(PAGE),
-                    '--board', 'beyond2lte', '--output', str(a.out)], check=True)
+                    '--board', 'beyond1lte', '--output', str(a.out)], check=True)
     img = a.out.read_bytes()
     img += bytes(-len(img) % MB) + payload       # the loader looks for the payload on MB boundaries
     if len(img) > BOOT_BYTES:

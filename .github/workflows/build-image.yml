@@ -103,6 +103,7 @@ jobs:
         run: |
           cd hakios-ios27
           python3 tools/srctree.py boot/firmware/mu assemble --tree "$GITHUB_WORKSPACE/mu"
+          python3 tools/srctree.py boot/firmware/mu-basecore assemble --tree "$GITHUB_WORKSPACE/mu/Mu_Basecore"
           cd "$GITHUB_WORKSPACE/mu"
           export PATH="$PATH:$HOME/llvm/bin"
           make -C Mu_Basecore/BaseTools -j4 2>&1 | tail -n 20

@@ -97,6 +97,7 @@ jobs:
         run: |
           /usr/bin/clang -O2 -I"$HOME/tools/include" -o arch/arm64/tools/pacstrip arch/arm64/tools/pacstrip.c -L"$HOME/tools/lib" -Wl,-rpath,"$HOME/tools/lib" -lcrypto
           I="$GITHUB_WORKSPACE/ios27"
+          mkdir -p "$I/dyld-strip"
           arch/arm64/tools/pacstrip cache "$I/dyld-strip" "$I"/dyld/dyld_shared_cache_arm64e "$I"/dyld/dyld_shared_cache_arm64e.[0-9]*
           python3 darwin/tools/fips26.py "$I/dyld-strip" AE2C707EB9149A03BA76C9B332CA5C2FBF758191271C221E28EACA40D8065C18 F0BBB5196E13FC74FEF80014965B915B0882AD557535BCAA07E34BA4959771D1
           du -sh "$I/dyld-strip"

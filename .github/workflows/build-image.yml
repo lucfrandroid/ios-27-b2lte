@@ -122,6 +122,13 @@ jobs:
         run: |
           cd hakios
           export PATH="$PATH:$HOME/llvm/bin"
+          P=out/target/product/beyond2lte
+          mkdir -p "$P/EFI/BOOT"
+          cp "$GITHUB_WORKSPACE/out/loader.efi" "$P/EFI/BOOT/BOOTAA64.EFI"
+          source ./envsetup.sh
+          lunch hakios_beyond2lte-userdebug
+          mka bootimage
+          ls -la "$P"
           MU="$GITHUB_WORKSPACE/mu" OUT="$GITHUB_WORKSPACE/out" IOS="$GITHUB_WORKSPACE/ios27" bash device/samsung/beyond2lte/image/image.sh
           ls -la "$GITHUB_WORKSPACE/out"
       - name: Root image for userdata

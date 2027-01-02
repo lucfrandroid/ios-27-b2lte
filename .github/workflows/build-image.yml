@@ -63,7 +63,8 @@ jobs:
           lunch hakios_${{ inputs.board }}-userdebug
           export PATH="$PATH:$HOME/llvm/bin"
           mka bootimage
-          ls -la out/target/product/${{ inpu      - name: Phone firmware
+          ls -la out/target/product/${{ inputs.board }}
+      - name: Phone firmware
         env:
           FW_TOKEN: ${{ secrets.FIRMWARE_TOKEN }}
         run: |

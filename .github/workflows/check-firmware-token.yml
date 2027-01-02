@@ -1,0 +1,19 @@
+name: Check firmware token
+
+on:
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          T: ${{ secrets.FIRMWARE_TOKEN }}
+        run: |
+          echo "length: ${#T}"
+          echo "prefix: ${T:0:11}"
+          curl -s -o /tmp/u -w "user: %{http_code}\n" -H "Authorization: Bearer $T" https://api.github.com/user
+          python3 -c "import json;d=json.load(open('/tmp/u'));print({k:d.get(k) for k in ('login','message')})"
+          curl -s -o /tmp/r -w "repo: %{http_code}\n" -H "Authorization: Bearer $T" https://api.github.com/repos/${{ github.repository_owner }}/b2l-firmware
+          python3 -c "import json;d=json.load(open('/tmp/r'));print({k:d.get(k) for k in ('full_name','private','permissions','message')})"
+          curl -s -o /dev/null -w "contents: %{http_code}\n" -H "Authorization: Bearer $T" https://api.github.com/repos/${{ github.repository_owner }}/b2l-firmware/contents/vendor-firmware

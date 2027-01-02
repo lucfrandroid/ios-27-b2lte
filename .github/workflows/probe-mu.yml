@@ -13,6 +13,10 @@ jobs:
       - run: |
           python3 tools/srctree.py boot/firmware/mu assemble --tree "$PWD/mu"
           ls mu
+          git -C mu submodule status | head
+          git -C mu ls-tree HEAD Common/Mu Binaries
+          git -C mu submodule update --init --depth 1 -- Common/Mu Common/Mu_OEM_Sample Binaries Silicium-ACPI 2>&1 | tail -5
+          ls mu/Common/Mu | head
           ls mu/Common mu/Common/Mu | head -40
           find mu -name MsCorePkg -maxdepth 4
           cat mu/.gitmodules | head -30

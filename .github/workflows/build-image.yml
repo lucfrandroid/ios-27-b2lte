@@ -92,6 +92,14 @@ jobs:
           cp "$V"/bcm4375B1_semco.hcd "$V"/bcm4375B0_semco.hcd "$V"/mfc_fw.bin "$F/"
           rm -rf fwsrc
           ls "$F"
+      - name: Strip pointer authentication from the cache
+        working-directory: hakios
+        run: |
+          /usr/bin/clang -O2 -o arch/arm64/tools/pacstrip arch/arm64/tools/pacstrip.c
+          I="$GITHUB_WORKSPACE/ios27"
+          arch/arm64/tools/pacstrip cache "$I/dyld-strip" "$I"/dyld/dyld_shared_cache_arm64e "$I"/dyld/dyld_shared_cache_arm64e.[0-9]*
+          python3 darwin/tools/fips26.py "$I/dyld-strip" AE2C707EB9149A03BA76C9B332CA5C2FBF758191271C221E28EACA40D8065C18 F0BBB5196E13FC74FEF80014965B915B0882AD557535BCAA07E34BA4959771D1
+          du -sh "$I/dyld-strip"
       - name: Userland libraries and RAM disk
         working-directory: hakios
         env:

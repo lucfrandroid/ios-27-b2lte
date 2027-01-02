@@ -103,6 +103,7 @@ jobs:
         run: |
           cd hakios-ios27
           python3 tools/srctree.py boot/firmware/mu assemble --tree "$GITHUB_WORKSPACE/mu"
+          git -C "$GITHUB_WORKSPACE/mu" submodule update --init --depth 1 -- Binaries Common/Mu Common/Mu_OEM_Sample Silicium-ACPI Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl
           rm -rf "$GITHUB_WORKSPACE/mu/Mu_Basecore"
           python3 tools/srctree.py boot/firmware/mu-basecore assemble --tree "$GITHUB_WORKSPACE/mu/Mu_Basecore"
           cd "$GITHUB_WORKSPACE/mu"
